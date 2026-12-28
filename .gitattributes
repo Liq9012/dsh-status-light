@@ -1,6 +1,9 @@
-# Keep the PowerShell script byte-exact: PS 5.1 needs its UTF-8 BOM and CRLF.
+# Normalize everything to LF in the repository by default.
+* text=auto eol=lf
+
+# Then carve out files that must stay byte-exact. These overrides MUST come
+# after the blanket rule: for .gitattributes the last matching line wins.
+# window.ps1 keeps CRLF + its UTF-8 BOM because Windows PowerShell 5.1 reads a
+# BOM-less or LF-rewritten copy as ANSI and the Chinese text breaks parsing.
 *.ps1 -text
 *.svg -text
-
-# Normalize everything else to LF in the repository.
-* text=auto eol=lf
