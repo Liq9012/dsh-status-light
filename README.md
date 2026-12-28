@@ -7,6 +7,8 @@ An **always-on-top traffic light for the Windows desktop** that mirrors the curr
 DSH agent run state. It keeps floating above other windows and keeps working while
 the DSH window is in the background.
 
+![五种状态](docs/preview-states.png)
+
 ---
 
 ## 五种状态
