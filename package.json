@@ -4,6 +4,9 @@
   "type": "module",
   "description": "An always-on-top Windows desktop traffic-light window that shows the current DSH agent run state, with a settings page in the Web GUI.",
   "license": "MIT",
+  "engines": {
+    "dsh": "^0.4.0-rc.1"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Liq9012/dsh-status-light.git"
