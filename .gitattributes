@@ -1,0 +1,6 @@
+# Keep the PowerShell script byte-exact: PS 5.1 needs its UTF-8 BOM and CRLF.
+*.ps1 -text
+*.svg -text
+
+# Normalize everything else to LF in the repository.
+* text=auto eol=lf

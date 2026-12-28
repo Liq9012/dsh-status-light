@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Agent status light",
+    "description": "Shows an always-on-top traffic-light window on the Windows desktop; the state follows session running, done, waiting-for-confirmation and error automatically."
+  }
+}

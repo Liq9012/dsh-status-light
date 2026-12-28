@@ -1,0 +1,17 @@
+# Dependencies (this bundle has none, but a junction/symlink install may create one)
+node_modules/
+
+# Runtime artefacts
+*.log
+*.bak
+*.tmp
+
+# Editor / OS noise
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local design previews (generated, not shipped)
+_preview/
