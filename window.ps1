@@ -26,6 +26,19 @@ public class SlWin32 {
   [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr hwnd, int index);
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
   [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
+  [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+  [DllImport("user32.dll")] static extern uint GetDpiForSystem();
+  [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr hwnd);
+  public static int InitDpi() {
+    try {
+      SetThreadDpiAwarenessContext(new IntPtr(-4)); // Per-monitor aware V2, before creating any HWND.
+      return (int)GetDpiForSystem();
+    } catch (EntryPointNotFoundException) { return 96; }
+  }
+  public static int WindowDpi(IntPtr hwnd) {
+    try { return (int)GetDpiForWindow(hwnd); }
+    catch (EntryPointNotFoundException) { return 96; }
+  }
   [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int key);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
   [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hwnd, uint cmd);
@@ -111,7 +124,7 @@ public class LayerSurface : IDisposable {
       for (int x = 0; x < width; x++) {
         int si = row + x * 4;
         byte a = src[si + 3];
-        if (a == 0) { o += 4; continue; }
+        // Always overwrite transparent pixels too, since dstBuffer is reused.
         dstBuffer[o]     = (byte)((src[si]     * a + 127) / 255);
         dstBuffer[o + 1] = (byte)((src[si + 1] * a + 127) / 255);
         dstBuffer[o + 2] = (byte)((src[si + 2] * a + 127) / 255);
@@ -160,8 +173,15 @@ Write-Log "start pid=$PID (candidate)"
 
 # ---- single instance via named mutex ----
 $createdNew = $false
-$mutex = New-Object System.Threading.Mutex($true, 'Local\dsh-status-light-window', [ref]$createdNew)
-if (-not $createdNew) {
+# Do NOT trust createdNew for exclusion: when the object already exists the
+# constructor still requests initial ownership, and a second instance can then
+# wait on the acquisition instead of failing fast (observed: a rejected instance
+# lingered without ever writing its "candidate" line). A zero-timeout WaitOne on
+# a non-owning mutex returns immediately and is abandoned-mutex safe.
+$mutex = New-Object System.Threading.Mutex($false, 'Local\dsh-status-light-window')
+$ownsMutex = $mutex.WaitOne(0)
+if (-not $ownsMutex) {
+  $mutex.Dispose()
   exit 0
 }
 # Only the instance that won the mutex may truncate the shared log; a rejected
@@ -183,6 +203,7 @@ $script:settings = @{
   enabled = $true
   position = 'bottom-right'
   size = 'medium'
+  layout = 'vertical'
   chaseMs = 400
   blinkMs = 500
   breathMs = 3000
@@ -192,27 +213,17 @@ $script:settings = @{
   opacity = 1.0
   brightness = 'medium'
 }
-$script:lit = @(3, 3, 3)          # intensity 0..3; start idle so the first frame is visible
+$script:lit = @(0.62, 0.62, 0.62)  # Red / yellow / green in both layouts.
 $script:lastPoll = -10000
 $script:sw = [System.Diagnostics.Stopwatch]::StartNew()
 $script:pollBusy = $false
 $script:scratch = $null
-$script:hiScratch = $null
-$script:baseHi = $null
-$script:baseKey = ''
-# 1x buffer the halo rings are composited into before being upscaled into the
-# 3x canvas; see Render-Pixels.
-$script:glowBmp = $null
-$script:glowKey = ''
 # Reused ARGB transfer buffer for the LockBits copy (see Render-Pixels).
 $script:frameBuf = $null
 $script:surface = $null
 $script:geo = $null
 $script:dims = $null
-# Size preset the cached dims/geo were built for; a change forces one geometry
-# rebuild instead of rebuilding on every frame.
-$script:lastSize = ''
-$script:resizePending = $false
+$script:lastPosition = $script:settings.position
 $script:form = $null
 $script:winX = 0
 $script:winY = 0
@@ -224,10 +235,7 @@ $script:dragDx = 0
 $script:dragDy = 0
 $script:prevDown = $false
 $script:renderCount = 0
-# Render-cost sampling, used to pick a tick rate the machine can actually keep
-# up with. A 3x supersampled frame is not free; if the tick interval is shorter
-# than one frame's cost the animation stutters worse than at a slower, steady
-# rate.
+# Render-cost sampling for the periodic timing log.
 $script:perfN = 0
 $script:perfMs = 0.0
 # The last tick (ms) at which we re-asserted the topmost z-order. Layered
@@ -271,73 +279,69 @@ $script:pressMoved = $false
 # fights the window the first click just raised.
 $script:lastOpenTick = -100000
 
-# Brightness presets. low is the earlier, softer palette; high is the current
-# vivid one; medium sits between them. Index order is red,yellow,green so it
-# lines up with $COLORS below (0 green top, 1 yellow, 2 red).
-# Glow: `glowSteps` concentric rings, each `glowRing` px wider. Alpha falls off
-# with a squared curve so the halo hugs the lamp and fades quickly instead of
-# smearing across the housing.
-$BRIGHTNESS = @{
-  low = @{
-    colors = @(
-      [System.Drawing.Color]::FromArgb(58, 157, 93),
-      [System.Drawing.Color]::FromArgb(224, 160, 70),
-      [System.Drawing.Color]::FromArgb(224, 85, 85)
-    )
-    glowPeak = 54
-    glowSteps = 8
-    glowRing = 1.6
-  }
-  medium = @{
-    colors = @(
-      [System.Drawing.Color]::FromArgb(61, 189, 112),
-      [System.Drawing.Color]::FromArgb(240, 179, 72),
-      [System.Drawing.Color]::FromArgb(240, 97, 93)
-    )
-    glowPeak = 68
-    glowSteps = 8
-    glowRing = 1.8
-  }
-  high = @{
-    colors = @(
-      [System.Drawing.Color]::FromArgb(64, 221, 130),
-      [System.Drawing.Color]::FromArgb(255, 197, 74),
-      [System.Drawing.Color]::FromArgb(255, 108, 100)
-    )
-    glowPeak = 84
-    glowSteps = 8
-    glowRing = 2.0
-  }
-}
-
-# Lamps use the selected brightness palette's colours directly (see Render-Pixels);
-# only the housing tint and border are global.
-$BG = [System.Drawing.Color]::FromArgb(43, 47, 54)
-$BORDER = [System.Drawing.Color]::FromArgb(74, 80, 90)
+# Flat palette, top to bottom or left to right.
+$script:housingColor = [System.Drawing.Color]::FromArgb(47, 51, 58)
+$script:lampOff = @(
+  [System.Drawing.Color]::FromArgb(90, 46, 44),
+  [System.Drawing.Color]::FromArgb(107, 84, 36),
+  [System.Drawing.Color]::FromArgb(44, 74, 58)
+)
+$script:lampOn = @(
+  [System.Drawing.Color]::FromArgb(225, 84, 63),
+  [System.Drawing.Color]::FromArgb(245, 193, 30),
+  [System.Drawing.Color]::FromArgb(76, 190, 111)
+)
+$script:brightnessScale = @{ low = 0.85; medium = 1.0; high = 1.15 }
 
 function Get-Dims {
-  param([string]$size)
-  # Lamps fill the housing: large diameter, tight padding and gaps so the
-  # three circles dominate the body instead of sitting in a wide bezel.
+  param([string]$size, [string]$layout = 'vertical', [int]$dpi = 96)
+  # Scale the 96-DPI preset once, then put the lamp step on the long axis.
   switch ($size) {
-    'small' { return @{ d = 30; gap = 6; padH = 8; padV = 9; radius = 14; rim = 1 } }
-    'large' { return @{ d = 56; gap = 10; padH = 12; padV = 13; radius = 22; rim = 2 } }
-    default { return @{ d = 42; gap = 8; padH = 10; padV = 11; radius = 18; rim = 1 } }
+    'small' { $d, $gap, $sidePad, $endPad = 30, 6, 8, 9 }
+    'large' { $d, $gap, $sidePad, $endPad = 56, 10, 12, 13 }
+    default { $d, $gap, $sidePad, $endPad = 42, 8, 10, 11 }
+  }
+  $ratio = $dpi / 96.0
+  $d = [int]($d * $ratio)
+  $step = $d + [int]($gap * $ratio)
+  $sidePad = [int]($sidePad * $ratio)
+  $endPad = [int]($endPad * $ratio)
+  if ($layout -eq 'horizontal') {
+    $padX, $padY, $stepX, $stepY = $endPad, $sidePad, $step, 0
+  } else {
+    $padX, $padY, $stepX, $stepY = $sidePad, $endPad, 0, $step
+  }
+  return @{
+    size = $size; layout = $layout; dpi = $dpi; margin = [int](14 * $ratio)
+    d = $d; padX = $padX; padY = $padY; stepX = $stepX; stepY = $stepY
   }
 }
 
 function Get-Geo {
   param([hashtable]$dims)
-  $margin = 14
-  $hw = $dims.d + 2 * $dims.padH
-  $hh = 3 * $dims.d + 2 * $dims.gap + 2 * $dims.padV
-  return @{ w = $hw + 2 * $margin; h = $hh + 2 * $margin; housingW = $hw; housingH = $hh; margin = $margin }
+  $margin = $dims.margin
+  $hw = $dims.d + 2 * ($dims.padX + $dims.stepX)
+  $hh = $dims.d + 2 * ($dims.padY + $dims.stepY)
+  $radius = [Math]::Min($hw, $hh) / 2.0
+  return @{
+    w = $hw + 2 * $margin; h = $hh + 2 * $margin
+    housingW = $hw; housingH = $hh; margin = $margin
+    radius = $radius; halfX = $hw / 2.0 - $radius; halfY = $hh / 2.0 - $radius
+  }
+}
+
+function Test-InCapsule {
+  param([hashtable]$geo, [int]$x, [int]$y)
+  # Distance from the pixel centre to the segment joining the cap centres.
+  $dx = [Math]::Max(0.0, [Math]::Abs($x + 0.5 - $geo.w / 2.0) - $geo.halfX)
+  $dy = [Math]::Max(0.0, [Math]::Abs($y + 0.5 - $geo.h / 2.0) - $geo.halfY)
+  return ($dx * $dx + $dy * $dy -le $geo.radius * $geo.radius)
 }
 
 function Get-DesiredLocation {
-  param([string]$position, [int]$w, [int]$h)
+  param([string]$position, [int]$w, [int]$h, [int]$dpi = 96)
   $area = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
-  $edge = 16
+  $edge = [int](16 * $dpi / 96.0)
   switch ($position) {
     'top-left'    { return @{ x = $area.Left + $edge; y = $area.Top + $edge } }
     'top-right'   { return @{ x = $area.Right - $w - $edge; y = $area.Top + $edge } }
@@ -346,14 +350,16 @@ function Get-DesiredLocation {
   }
 }
 
-function New-RoundedPath {
-  param([int]$x, [int]$y, [int]$w, [int]$h, [int]$r)
-  $p = New-Object System.Drawing.Drawing2D.GraphicsPath
-  $d = 2 * $r
-  $p.AddArc($x, $y, $d, $d, 180, 90)
-  $p.AddArc($x + $w - $d, $y, $d, $d, 270, 90)
-  $p.AddArc($x + $w - $d, $y + $h - $d, $d, $d, 0, 90)
-  $p.AddArc($x, $y + $h - $d, $d, $d, 90, 90)
+function New-CapsulePath {
+  param([int]$x, [int]$y, [int]$w, [int]$h)
+  $p = [System.Drawing.Drawing2D.GraphicsPath]::new()
+  if ($w -gt $h) {
+    $p.AddArc($x, $y, $h, $h, 90, 180)
+    $p.AddArc($x + $w - $h, $y, $h, $h, 270, 180)
+  } else {
+    $p.AddArc($x, $y, $w, $w, 180, 180)
+    $p.AddArc($x, $y + $h - $w, $w, $w, 0, 180)
+  }
   $p.CloseFigure()
   return $p
 }
@@ -365,225 +371,45 @@ function Render-Pixels {
   $w = $geo.w
   $h = $geo.h
 
-  # Supersample the whole frame at 3x and downscale with a high-quality
-  # bicubic filter. Drawing the housing directly at 1x left its rounded
-  # corners visibly stair-stepped and "fuzzy"; a rectangle SetClip used to
-  # square off those corners entirely. Supersampling gives every edge
-  # (housing, lamps, glow) real subpixel anti-aliasing with no hard cut.
-  # The user's global opacity is NOT applied here: it is handed to
-  # UpdateLayeredWindow as SourceConstantAlpha, so it takes effect exactly once.
-  [int]$SS = 3
-  [int]$hiW = $w * $SS
-  [int]$hiH = $h * $SS
-  if ($null -eq $script:hiScratch -or $script:hiScratch.Width -ne $hiW -or $script:hiScratch.Height -ne $hiH) {
-    if ($null -ne $script:hiScratch) { $script:hiScratch.Dispose() }
-    $script:hiScratch = New-Object System.Drawing.Bitmap($hiW, $hiH, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
-  }
-  $hiBmp = $script:hiScratch
-  $glowKey = "$w|$h"
-  if ($null -eq $script:glowBmp -or $script:glowKey -ne $glowKey) {
-    if ($null -ne $script:glowBmp) { $script:glowBmp.Dispose() }
-    $script:glowBmp = New-Object System.Drawing.Bitmap($w, $h, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
-    $script:glowKey = $glowKey
-  }
-  $m = $geo.margin
-  $hw = $geo.housingW
-  $hh = $geo.housingH
-
-  # The housing never changes between frames -- only the lamps do. Rebuilding
-  # its two anti-aliased rounded paths (plus the 3x fill) on every frame was the
-  # single largest cost in the render, and it capped the animation rate. Cache
-  # the finished housing at 3x and blit it as the frame's background instead.
-  $baseKey = "$w|$h|$($dims.radius)|$($dims.rim)|$m|$hw|$hh"
-  if ($null -eq $script:baseHi -or $script:baseKey -ne $baseKey) {
-    if ($null -ne $script:baseHi) { $script:baseHi.Dispose() }
-    $script:baseHi = New-Object System.Drawing.Bitmap($hiW, $hiH, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
-    # Named $housingG on purpose: PowerShell variable names are case-insensitive,
-    # so the old `$bg` here silently replaced the global $BG housing colour for
-    # the rest of this function. Every later `$BG.R/.G/.B` then read from a
-    # Graphics object - $null - which made the housing interior and all lamp
-    # tint/halo blending compute from BLACK instead of the real housing colour.
-    $housingG = [System.Drawing.Graphics]::FromImage($script:baseHi)
-    $housingG.Clear([System.Drawing.Color]::Transparent)
-    $housingG.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
-    $housingG.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
-    $housingG.CompositingQuality = [System.Drawing.Drawing2D.CompositingQuality]::HighQuality
-    $housingG.ScaleTransform($SS, $SS)
-
-    # No rectangular clip: the rounded path itself defines the silhouette, so
-    # the four corners stay genuinely round and the AA edge is not sliced off.
-    $path = New-RoundedPath $m $m $hw $hh $dims.radius
-    $brush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, [int]$BORDER.R, [int]$BORDER.G, [int]$BORDER.B))
-    $housingG.FillPath($brush, $path)
-    $brush.Dispose()
-    $inner = New-RoundedPath ($m + $dims.rim) ($m + $dims.rim) ($hw - 2 * $dims.rim) ($hh - 2 * $dims.rim) ([Math]::Max(2, $dims.radius - $dims.rim))
-    $brush2 = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, [int]$BG.R, [int]$BG.G, [int]$BG.B))
-    $housingG.FillPath($brush2, $inner)
-    $brush2.Dispose()
-    $inner.Dispose()
-    $path.Dispose()
-    $housingG.Dispose()
-    $script:baseKey = $baseKey
-  }
-
-  $g = [System.Drawing.Graphics]::FromImage($hiBmp)
-  # SourceCopy replaces every pixel including alpha, so the cached housing can
-  # be blitted straight over the previous frame with no Clear() first.
-  $g.CompositingMode = [System.Drawing.Drawing2D.CompositingMode]::SourceCopy
-  $g.DrawImage($script:baseHi, 0, 0, $hiW, $hiH)
-  $g.CompositingMode = [System.Drawing.Drawing2D.CompositingMode]::SourceOver
-  $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
-  $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
-  $g.CompositingQuality = [System.Drawing.Drawing2D.CompositingQuality]::HighQuality
-  # All drawing below uses logical (1x) coordinates; the transform scales it.
-  $g.ScaleTransform($SS, $SS)
-
-  # GDI+ locals, pre-nulled so the finally below disposes exactly what was
-  # created even when an exception cuts the draw short (a persistent render
-  # error would otherwise leak one Graphics + brushes per frame). The inline
-  # Dispose calls stay; a double dispose is a safe no-op for GDI+ objects.
-  $gg = $null
-  $glow = $null
-  $coreBrush = $null
-  $og = $null
-  try {
-
-  # Pick the palette + halo parameters for the selected brightness.
-  $level = [string]$script:settings.brightness
-  if (-not $BRIGHTNESS.ContainsKey($level)) { $level = 'medium' }
-  $palette = $BRIGHTNESS[$level]
-  $lampColors = $palette.colors
-  $glowPeak = [int]$palette.glowPeak
-  $glowSteps = [int]$palette.glowSteps
-  $glowRing = [double]$palette.glowRing
-  # Halo strength is one 3-step control: off / low / high. The palette's
-  # glowPeak is only a baseline; 'low' is the old weak step and 'high' matches
-  # the old medium step (the old strong step was reported as too bright).
-  # Scaling both alpha and reach matters: alpha alone compresses badly once the
-  # rings composite over each other and the steps become indistinguishable.
-  switch ([string]$script:settings.glow) {
-    'off'    { $glowPeak = 0 }
-    'low'    { $glowPeak = [int][Math]::Round($glowPeak * 0.30); $glowRing = $glowRing * 0.70 }
-    default  { $glowPeak = [int][Math]::Round($glowPeak * 0.65); $glowRing = $glowRing * 1.00 }   # high
-  }
-  if ($glowPeak -gt 255) { $glowPeak = 255 }
-  if ($glowPeak -lt 0) { $glowPeak = 0 }
-
-  $d = $dims.d
-  $cx = $m + $dims.padH + [int]($d / 2)
-
-  # Pass 1: halos. All three lamps' rings go into one 1x buffer, which is then
-  # upscaled once into the 3x canvas. Eight large translucent ellipses per lamp
-  # were the dominant frame cost, and a halo is a soft low-frequency gradient:
-  # a bicubic upscale reproduces it while filling 9x fewer pixels. Rings must be
-  # composited together before the upscale so overlapping lamps still blend.
-  $halos = $false
-  if ($glowPeak -gt 0 -and $glowSteps -gt 0) {
-    for ($i = 0; $i -lt 3; $i++) { if ($script:lit[$i] -gt 0) { $halos = $true; break } }
-  }
-  if ($halos) {
-    $gg = [System.Drawing.Graphics]::FromImage($script:glowBmp)
-    $gg.Clear([System.Drawing.Color]::Transparent)
-    $gg.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
-    for ($i = 0; $i -lt 3; $i++) {
-      # [double] casts ints and doubles alike, so one cast replaces the former
-      # -is [int] / -is [double] ladder.
-      $level = [double]$script:lit[$i]
-      if ($level -gt 3.0) { $level = 3.0 }
-      if ($level -le 0.0) { continue }
-      $strength = $level / 3.0
-      $c = $lampColors[$i]
-      $lr = [int]($BG.R + ($c.R - $BG.R) * $strength)
-      $lg = [int]($BG.G + ($c.G - $BG.G) * $strength)
-      $lb = [int]($BG.B + ($c.B - $BG.B) * $strength)
-      $cy = $m + $dims.padV + $i * ($d + $dims.gap) + [int]($d / 2)
-      # Tight halo: many thin rings, alpha falling off so the brightest part
-      # stays right against the lamp and the edge fades out quickly. Drawing
-      # large->small keeps earlier (dimmer) rings underneath.
-      # Rings use the lamp's own blended colour ($lr/$lg/$lb), not the saturated
-      # source colour: otherwise the core fades toward the housing while the halo
-      # stays vivid, and at low levels the outer edge reads brighter than the
-      # centre.
-      # One brush per lamp, recoloured per ring: the previous code allocated up to
-      # 24 SolidBrush objects per frame for the same pixels.
-      $glow = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(1, $lr, $lg, $lb))
-      for ($k = $glowSteps; $k -ge 1; $k--) {
-        $falloff = $k / [double]$glowSteps          # 1 at the outermost ring
-        $extra = [int][Math]::Round($falloff * $glowRing * $glowSteps)
-        $ga = [int]($glowPeak * $strength * (1.0 - $falloff))
-        if ($ga -gt 255) { $ga = 255 }
-        if ($ga -gt 0) {
-          $glow.Color = [System.Drawing.Color]::FromArgb($ga, $lr, $lg, $lb)
-          $gg.FillEllipse($glow, $cx - $d / 2 - $extra, $cy - $d / 2 - $extra, $d + 2 * $extra, $d + 2 * $extra)
-        }
-      }
-      $glow.Dispose()
-    }
-    $gg.Dispose()
-    # The halo buffer is already 1x device pixels, so it must bypass the 3x
-    # logical transform: drawing it inside that transform would scale it up a
-    # second time and blow the halo far past the housing.
-    $saved = $g.Transform
-    $g.ResetTransform()
-    $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-    $g.DrawImage($script:glowBmp, 0, 0, $hiW, $hiH)
-    $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::Default
-    $g.Transform = $saved
-    $saved.Dispose()
-  }
-
-  # Pass 2: the lamp cores, drawn opaque on top of their halos.
-  # One brush for all three cores, recoloured in place.
-  $coreBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::Black)
-  for ($i = 0; $i -lt 3; $i++) {
-    $cy = $m + $dims.padV + $i * ($d + $dims.gap) + [int]($d / 2)
-    $c = $lampColors[$i]
-    # Level 0 = off, 1..3 = dim..full. A non-zero level blends the lamp color
-    # toward the housing so the breathing ramp is a real gradient rather than a
-    # hard on/off switch.
-    $level = [double]$script:lit[$i]
-    if ($level -gt 3.0) { $level = 3.0 }
-    if ($level -lt 0.0) { $level = 0.0 }
-    if ($level -gt 0) {
-      $strength = $level / 3.0
-      $lr = [int]($BG.R + ($c.R - $BG.R) * $strength)
-      $lg = [int]($BG.G + ($c.G - $BG.G) * $strength)
-      $lb = [int]($BG.B + ($c.B - $BG.B) * $strength)
-      $lamp = [System.Drawing.Color]::FromArgb(255, $lr, $lg, $lb)
-    } else {
-      # Unlit lamps sit at the shared 0.18 tint. The idle breath's trough uses
-      # exactly this value (see the idle branch of Get-Lit), so "fully dimmed"
-      # and "not lit in another state" are the same appearance. The tint keeps an
-      # off lamp reading as a dark coloured bulb rather than a hole in the
-      # housing.
-      $dr = [int]($BG.R + ($c.R - $BG.R) * 0.18)
-      $dg = [int]($BG.G + ($c.G - $BG.G) * 0.18)
-      $db = [int]($BG.B + ($c.B - $BG.B) * 0.18)
-      $lamp = [System.Drawing.Color]::FromArgb(255, $dr, $dg, $db)
-    }
-    $coreBrush.Color = $lamp
-    $g.FillEllipse($coreBrush, $cx - $d / 2, $cy - $d / 2, $d, $d)
-  }
-  $coreBrush.Dispose()
-  $g.Dispose()
-  $tDraw = $script:perfSw.Elapsed.TotalMilliseconds
-
-  # Downsample the 3x canvas into a 1x 32bpp Argb bitmap. HighQualityBicubic
-  # keeps the subpixel alpha ramp; CompositingQuality HighQuality prevents a
-  # dark fringe where partially transparent pixels meet the clear margin.
   if ($null -eq $script:scratch -or $script:scratch.Width -ne $w -or $script:scratch.Height -ne $h) {
     if ($null -ne $script:scratch) { $script:scratch.Dispose() }
-    $script:scratch = New-Object System.Drawing.Bitmap($w, $h, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $script:scratch = [System.Drawing.Bitmap]::new($w, $h, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
   }
   $bmp = $script:scratch
-  $og = [System.Drawing.Graphics]::FromImage($bmp)
-  $og.Clear([System.Drawing.Color]::Transparent)
-  $og.CompositingQuality = [System.Drawing.Drawing2D.CompositingQuality]::HighQuality
-  $og.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-  $og.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
-  $og.DrawImage($hiBmp, 0, 0, $w, $h)
-  $og.Dispose()
-  $tDown = $script:perfSw.Elapsed.TotalMilliseconds
+  $m = $geo.margin
+  $scale = $script:brightnessScale[[string]$script:settings.brightness]
+  if ($null -eq $scale) { $scale = 1.0 }
+
+  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  $path = $brush = $null
+  try {
+    # Clear all four channels. Only the silhouette and circle edges need AA.
+    $g.Clear([System.Drawing.Color]::FromArgb(0, 0, 0, 0))
+    $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+    $path = New-CapsulePath $m $m $geo.housingW $geo.housingH
+    $brush = [System.Drawing.SolidBrush]::new($script:housingColor)
+    $g.FillPath($brush, $path)
+
+    $d = $dims.d
+    for ($i = 0; $i -lt 3; $i++) {
+      $fromColor = $script:lampOff[$i]
+      $toColor = $script:lampOn[$i]
+      $b = [Math]::Min(1.0, [Math]::Max(0.0, [double]$script:lit[$i] * $scale))
+      $brush.Color = [System.Drawing.Color]::FromArgb(
+        [int]($fromColor.R + ($toColor.R - $fromColor.R) * $b),
+        [int]($fromColor.G + ($toColor.G - $fromColor.G) * $b),
+        [int]($fromColor.B + ($toColor.B - $fromColor.B) * $b))
+      $x = $m + $dims.padX + $i * $dims.stepX
+      $y = $m + $dims.padY + $i * $dims.stepY
+      $g.FillEllipse($brush, $x, $y, $d, $d)
+    }
+  } finally {
+    if ($null -ne $brush) { $brush.Dispose() }
+    if ($null -ne $path) { $path.Dispose() }
+    $g.Dispose()
+  }
+  $tDraw = $script:perfSw.Elapsed.TotalMilliseconds
 
   $rect = New-Object System.Drawing.Rectangle(0, 0, $w, $h)
   $data = $bmp.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::ReadOnly, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
@@ -600,17 +426,10 @@ function Render-Pixels {
   } finally {
     $bmp.UnlockBits($data)
   }
-  } finally {
-    if ($null -ne $glow) { try { $glow.Dispose() } catch { } }
-    if ($null -ne $coreBrush) { try { $coreBrush.Dispose() } catch { } }
-    if ($null -ne $gg) { try { $gg.Dispose() } catch { } }
-    if ($null -ne $og) { try { $og.Dispose() } catch { } }
-    if ($null -ne $g) { try { $g.Dispose() } catch { } }
-  }
 
   # Hand the raw straight-alpha rows to LayerSurface, which premultiplies in
   # native code. Fully transparent margins stay alpha 0, so no white frame.
-  $script:perfPhase = "draw=$([int]$tDraw) down=$([int]($tDown - $tDraw)) copy=$([int]($script:perfSw.Elapsed.TotalMilliseconds - $tDown))"
+  $script:perfPhase = "draw=$([int]$tDraw) copy=$([int]($script:perfSw.Elapsed.TotalMilliseconds - $tDraw))"
   return @{ data = $src; stride = $stride }
 }
 
@@ -650,12 +469,12 @@ function Push-Layered {
 # A layered window must carry WS_EX_LAYERED before it is first shown; setting
 # that style on an already-visible window leaves UpdateLayeredWindow with no
 # composited content, which renders as an invisible window.
-$dims = Get-Dims $script:settings.size
+$dpi = [SlWin32]::InitDpi()
+$dims = Get-Dims $script:settings.size $script:settings.layout $dpi
 $geo = Get-Geo $dims
-$loc = Get-DesiredLocation $script:settings.position $geo.w $geo.h
+$loc = Get-DesiredLocation $script:settings.position $geo.w $geo.h $dpi
 $script:dims = $dims
 $script:geo = $geo
-$script:lastSize = $script:settings.size
 $script:winX = $loc.x
 $script:winY = $loc.y
 
@@ -1003,6 +822,7 @@ function Apply-PollResult {
     if ($null -ne $s.enabled)  { $script:settings.enabled = [bool]$s.enabled }
     if ($null -ne $s.position) { $script:settings.position = [string]$s.position }
     if ($null -ne $s.size)     { $script:settings.size = [string]$s.size }
+    if ($s.layout -cin @('vertical', 'horizontal')) { $script:settings.layout = [string]$s.layout }
     if ($null -ne $s.chaseMs)  { $script:settings.chaseMs = [int]$s.chaseMs }
     if ($null -ne $s.blinkMs)  { $script:settings.blinkMs = [int]$s.blinkMs }
     if ($null -ne $s.breathMs) { $script:settings.breathMs = [int]$s.breathMs }
@@ -1038,50 +858,37 @@ function Get-Lit {
   param([string]$state, [long]$elapsed)
   $chase = [Math]::Max(120, [int]$script:settings.chaseMs)
   $blink = [Math]::Max(120, [int]$script:settings.blinkMs)
-  # Values are intensity levels: 0 = off, 3 = full.
+  # Normalized brightness in red / yellow / green order.
   switch ($state) {
     'idle' {
-      # Idle breathes: all three lamps rise and fall together on a smooth
-      # sinusoid. The trough is the same brightness as a lamp that is simply not
-      # lit in another state (the shared 0.18 tint), NOT full black -- a black
-      # trough reads as a hole in the housing and makes the ramp look like it
-      # snaps off. Peak is full brightness.
+      # Breathe around the reference frame, starting at 0.62.
       $period = [Math]::Max(800.0, [double]$script:settings.breathMs)
       $phase = ($elapsed % $period) / $period
-      $s = (1.0 - [Math]::Cos(2.0 * [Math]::PI * $phase)) / 2.0
-      # 0.18 == the unlit-lamp tint fraction used by Render-Pixels.
-      $level = 0.54 + $s * (3.0 - 0.54)
-      # Quantise to 0.05: ~50 steps per breath instead of the old 25, i.e. the
-      # brightness ramp now updates ~15x/s rather than ~7x/s. Rendering every
-      # 16 ms tick would be visually identical to this but burn several times the
-      # CPU, since a frame still costs ~12 ms.
-      $level = [Math]::Round($level * 20.0) / 20.0
+      $level = 0.62 + 0.38 * [Math]::Sin(2.0 * [Math]::PI * $phase)
       return @($level, $level, $level)
     }
     'running' {
-      # Floor the phase: at a boundary [int] would yield 3 (e.g. 2.999), which
-      # matches no branch and blanks all three lamps for a frame.
-      $phase = [int][Math]::Floor(($elapsed / ($chase / 3.0)) % 3)
-      if ($phase -lt 0) { $phase = 0 }
-      if ($phase -gt 2) { $phase = 2 }
-      $g = 0; $y = 0; $r = 0
-      if ($phase -eq 0) { $g = 3 }
-      if ($phase -eq 1) { $y = 3 }
-      if ($phase -eq 2) { $r = 3 }
-      return @($g, $y, $r)
+      $beatPos = 3 * ($elapsed % $chase)
+      $activeIndex = [int][Math]::Floor($beatPos / $chase)
+      $beatPhase = ($beatPos % $chase) / $chase
+      $chaseLit = @(0.0, 0.0, 0.0)
+      $chaseLit[$activeIndex] = 1.0
+      # Snap on, then ease the previous lamp's faint afterglow out over 18% of the beat.
+      if ($beatPhase -lt 0.18) {
+        $tail = 1.0 - $beatPhase / 0.18
+        $chaseLit[($activeIndex + 2) % 3] = 0.16 * $tail * $tail * $tail
+      }
+      return $chaseLit
     }
-    'done'    { $g = 0; if (([int]($elapsed / $blink) % 2) -eq 0) { $g = 3 }; return @($g, 0, 0) }
-    'waiting' { $y = 0; if (([int]($elapsed / $blink) % 2) -eq 0) { $y = 3 }; return @(0, $y, 0) }
-    'error'   { $r = 0; if (([int]($elapsed / $blink) % 2) -eq 0) { $r = 3 }; return @(0, 0, $r) }
-    default   { return @(3, 3, 3) }
+    'done'    { $g = 0.0; if (([int]($elapsed / $blink) % 2) -eq 0) { $g = 1.0 }; return @(0.0, 0.0, $g) }
+    'waiting' { $y = 0.0; if (([int]($elapsed / $blink) % 2) -eq 0) { $y = 1.0 }; return @(0.0, $y, 0.0) }
+    'error'   { $r = 0.0; if (([int]($elapsed / $blink) % 2) -eq 0) { $r = 1.0 }; return @($r, 0.0, 0.0) }
+    default   { return @(0.62, 0.62, 0.62) }
   }
 }
 
 $timer = New-Object System.Windows.Forms.Timer
-# ~60 fps. One frame now costs ~12 ms (the housing is cached and the halo is a
-# single radial gradient), so a 16 ms tick keeps up and the breath/chase/blink
-# animation is limited by the display rather than by the renderer. A static
-# state still renders nothing: change detection sees identical integer levels.
+# Sample at ~60 Hz. Unchanged brightness levels skip the render below.
 $timer.Interval = 16
 $timer.Add_Tick({
   try {
@@ -1096,30 +903,35 @@ $timer.Add_Tick({
     # the sweep would leak them all.
     Sweep-Pipelines
 
-    # dims/geo depend only on the size preset, so rebuild them on change instead
-    # of allocating two fresh hashtables on every 16 ms frame.
-    if ($null -eq $script:dims -or $script:lastSize -ne $script:settings.size) {
-      $script:lastSize = $script:settings.size
-      $script:dims = Get-Dims $script:settings.size
-      $script:geo = Get-Geo $script:dims
-      $script:resizePending = $true
-    }
-    $sig = "$($script:settings.enabled)|$($script:settings.size)|$($script:settings.opacity)|$($script:settings.brightness)|$($script:settings.glow)|$($script:settings.position)"
+    $dpi = [SlWin32]::WindowDpi($form.Handle)
+    if ($dpi -le 0) { $dpi = $script:dims.dpi }
+    $sig = "$dpi|$($script:settings.layout)|$($script:settings.enabled)|$($script:settings.size)|$($script:settings.opacity)|$($script:settings.brightness)|$($script:settings.glow)|$($script:settings.position)"
     if ($sig -ne $script:lastSig) {
-      $script:lastSig = $sig
-      # Only a size change needs new client geometry (and therefore a re-raise
-      # with FRAMECHANGED); opacity or brightness changes are pixel-only.
-      $geometry = [bool]$script:resizePending
-      $script:resizePending = $false
+      $geometry = $script:dims.size -ne $script:settings.size -or
+                  $script:dims.layout -ne $script:settings.layout -or $script:dims.dpi -ne $dpi
+      $reposition = $script:lastPosition -ne $script:settings.position
+      if ($reposition) { $script:userMoved = $false }
       if ($geometry) {
-        # WinForms ClientSize is in physical pixels here, matching Get-Geo, so a
-        # position only needs recomputing for the new extent.
+        # Render-Pixels and Push-Layered replace their bitmaps on either dimension change.
+        $oldGeo = $script:geo
+        $script:dims = Get-Dims $script:settings.size $script:settings.layout $dpi
+        $script:geo = Get-Geo $script:dims
         $form.ClientSize = New-Object System.Drawing.Size($script:geo.w, $script:geo.h)
-        if (-not $script:userMoved) {
-          $l = Get-DesiredLocation $script:settings.position $script:geo.w $script:geo.h
-          $script:winX = $l.x
-          $script:winY = $l.y
+        if ($script:dragging) {
+          $script:dragDx = [int]($script:dragDx * $script:geo.w / $oldGeo.w)
+          $script:dragDy = [int]($script:dragDy * $script:geo.h / $oldGeo.h)
+        } elseif ($script:userMoved) {
+          # Keep a manually placed light centred and within its monitor after rotation.
+          $center = [System.Drawing.Point]::new($script:winX + $oldGeo.w / 2, $script:winY + $oldGeo.h / 2)
+          $area = [System.Windows.Forms.Screen]::FromPoint($center).WorkingArea
+          $script:winX = [Math]::Max($area.Left, [Math]::Min($area.Right - $script:geo.w, [int]($center.X - $script:geo.w / 2)))
+          $script:winY = [Math]::Max($area.Top, [Math]::Min($area.Bottom - $script:geo.h, [int]($center.Y - $script:geo.h / 2)))
         }
+      }
+      if (($geometry -or $reposition) -and -not $script:userMoved) {
+        $l = Get-DesiredLocation $script:settings.position $script:geo.w $script:geo.h $dpi
+        $script:winX = $l.x
+        $script:winY = $l.y
       }
       if ($script:settings.enabled -and (-not $script:windowHidden)) {
         if (-not $form.Visible) { $form.Show() }
@@ -1134,7 +946,9 @@ $timer.Add_Tick({
         $form.Hide()
       }
       $script:forceRedraw = $true
-      Write-Log "settings applied enabled=$($script:settings.enabled) size=$($script:settings.size) opacity=$($script:settings.opacity)"
+      $script:lastPosition = $script:settings.position
+      $script:lastSig = $sig
+      Write-Log "settings applied enabled=$($script:settings.enabled) size=$($script:settings.size) layout=$($script:settings.layout) dpi=$dpi opacity=$($script:settings.opacity)"
     }
 
     # Interaction is gated on visibility too: after 关闭悬浮窗 the form is
@@ -1146,8 +960,7 @@ $timer.Add_Tick({
       $cur = Get-Cursor
       $lx = $cur.X - $script:winX
       $ly = $cur.Y - $script:winY
-      $m = $script:geo.margin
-      $inside = ($lx -ge $m) -and ($lx -le ($m + $script:geo.housingW)) -and ($ly -ge $m) -and ($ly -le ($m + $script:geo.housingH))
+      $inside = Test-InCapsule $script:geo $lx $ly
       # A drag may only START on the light itself: the left button must go
       # from up to down WHILE the cursor is over the housing. If the button is
       # already held from another window (dragging their scrollbar, selecting
@@ -1274,10 +1087,13 @@ $timer.Add_Tick({
     }
 
     $next = Get-Lit $script:state $now
-    $changed = ($next[0] -ne $script:lit[0]) -or ($next[1] -ne $script:lit[1]) -or ($next[2] -ne $script:lit[2])
-    if ($changed) { $script:lit = $next }
+    # Compare against the last drawn levels, so sub-threshold changes accumulate.
+    $changed = [Math]::Abs($next[0] - $script:lit[0]) -ge 0.002 -or
+               [Math]::Abs($next[1] - $script:lit[1]) -ge 0.002 -or
+               [Math]::Abs($next[2] - $script:lit[2]) -ge 0.002
 
     if ($script:settings.enabled -and (-not $script:windowHidden) -and ($changed -or $script:forceRedraw)) {
+      $script:lit = $next
       $script:forceRedraw = $false
       $rt = [System.Diagnostics.Stopwatch]::StartNew()
       Push-Layered (Render-Pixels) $script:winX $script:winY
@@ -1302,9 +1118,6 @@ Write-Log 'message loop exited'
 $timer.Stop()
 $timer.Dispose()
 if ($null -ne $script:scratch) { $script:scratch.Dispose() }
-if ($null -ne $script:hiScratch) { $script:hiScratch.Dispose() }
-if ($null -ne $script:baseHi) { $script:baseHi.Dispose() }
-if ($null -ne $script:glowBmp) { $script:glowBmp.Dispose() }
 if ($null -ne $script:surface) { $script:surface.Dispose() }
 if ($null -ne $script:menu) {
   # The ContextMenuStrip owns a Win32 popup window; dispose it before the form.

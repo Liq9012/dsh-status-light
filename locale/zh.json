@@ -2,5 +2,10 @@
   "meta": {
     "title": "运行状态灯",
     "description": "在 Windows 桌面显示一个置顶的红绿灯窗口，状态自动跟随会话运行、完成、等待确认与报错切换。"
+  },
+  "panel": {
+    "layout": "布局",
+    "layoutVertical": "纵向",
+    "layoutHorizontal": "横向"
   }
 }

@@ -1,4 +1,5 @@
 import { homedir } from 'node:os'
+import { isIP } from 'node:net'
 import { dirname, join } from 'node:path'
 import { access, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
@@ -13,12 +14,14 @@ const MAX_BODY_BYTES = 64 * 1024
 const STATES = ['idle', 'running', 'done', 'waiting', 'error']
 const POSITIONS = ['top-left', 'top-right', 'bottom-left', 'bottom-right']
 const SIZES = ['small', 'medium', 'large']
+const LAYOUTS = ['vertical', 'horizontal']
 const BRIGHTNESS = ['low', 'medium', 'high']
 const GLOW_LEVELS = ['off', 'low', 'high']
 
 const DEFAULT_SETTINGS = Object.freeze({
   position: 'bottom-right',
   size: 'medium',
+  layout: 'vertical',
   chaseMs: 400,
   blinkMs: 500,
   breathMs: 3000,
@@ -40,6 +43,7 @@ function sanitizeSettings(input, current) {
   const next = { ...current }
   if (POSITIONS.indexOf(src.position) >= 0) next.position = src.position
   if (SIZES.indexOf(src.size) >= 0) next.size = src.size
+  if (LAYOUTS.indexOf(src.layout) >= 0) next.layout = src.layout
   if (Object.prototype.hasOwnProperty.call(src, 'chaseMs')) {
     next.chaseMs = clampNumber(src.chaseMs, 200, 2000, current.chaseMs)
   }
@@ -84,14 +88,21 @@ function readHeader(request, name) {
 
 function isLoopback(value) {
   if (typeof value !== 'string') return false
-  const address = value.toLowerCase().replace(/^\[|\]$/g, '')
+  const address = value.toLowerCase()
   return (
     address === 'localhost' ||
     address === 'localhost.' ||
     address === '::1' ||
-    address.startsWith('127.') ||
-    address.startsWith('::ffff:127.')
+    address === '[::1]' ||
+    (isIP(address) === 4 && address.startsWith('127.'))
   )
+}
+
+// [fix #1] 先校验原始主机名，避免 URL 解析把非标准地址归一化成回环 IP。
+function isLoopbackHost(host) {
+  if (typeof host !== 'string') return false
+  const match = /^(\[::1\]|[^:]+)(?::([0-9]+))?$/.exec(host)
+  return match !== null && isLoopback(match[1]) && (match[2] === undefined || Number(match[2]) <= 65535)
 }
 
 function isTrustedRequest(request) {
@@ -100,22 +111,13 @@ function isTrustedRequest(request) {
   const site = readHeader(request, 'sec-fetch-site')
   if (site !== undefined && site !== 'same-origin' && site !== 'none') return false
   const host = readHeader(request, 'host')
-  if (host === undefined || host === '') return false
+  if (!isLoopbackHost(host)) return false
   const origin = readHeader(request, 'origin')
-  if (origin === undefined || origin === '') {
-    try {
-      return isLoopback(new URL(`http://${host}`).hostname)
-    } catch {
-      return false
-    }
-  }
+  if (origin === undefined || origin === '') return true
+  const match = typeof origin === 'string' && /^https?:\/\/([^/?#]+)\/?$/i.exec(origin)
+  if (!match || !isLoopbackHost(match[1])) return false
   try {
-    const url = new URL(origin)
-    return (
-      (url.protocol === 'http:' || url.protocol === 'https:') &&
-      isLoopback(url.hostname) &&
-      url.host === host
-    )
+    return new URL(origin).host === host
   } catch {
     return false
   }
@@ -126,7 +128,7 @@ function isTrustedRequest(request) {
 // the Web GUI (a GUI-only overlay loses its monitoring value when DSH is not
 // focused). We run a small STA PowerShell/WinForms process that draws three
 // perfect circles and polls this plugin's API.
-function createWindowController(ctx, packageDir, resolveApiUrl) {
+function createWindowController(instanceStartedAt, packageDir, resolveApiUrl) {
   const scriptPath = join(packageDir, 'window.ps1')
   // Resolved once: pause() needs the same absolute launcher to sweep orphans.
   const powershellPath =
@@ -137,7 +139,8 @@ function createWindowController(ctx, packageDir, resolveApiUrl) {
   let watcher = null
   let stopped = false
   let paused = false
-  let lastStart = 0
+  // [fix #10] 记录本次启动的 PID 和时间，限频仍按启动尝试计算。
+  let lastLaunch = { pid: null, startedAt: 0 }
 
   function isAlive() {
     return child !== null && child.exitCode === null
@@ -147,13 +150,13 @@ function createWindowController(ctx, packageDir, resolveApiUrl) {
     if (powershellPath === null) return
     if (stopped || paused || isAlive()) return
     const now = Date.now()
-    if (now - lastStart < 1500) return
+    if (now - lastLaunch.startedAt < 1500) return
     // Re-read the origin on every launch: the Web server can rebind to a new
     // port (a restart inside the same app process), and a respawned window with
     // the stale URL would poll nothing and freeze on its last colour.
     const apiUrl = resolveApiUrl()
     if (apiUrl === null) return
-    lastStart = now
+    lastLaunch = { pid: null, startedAt: now }
 
     const env = { ...process.env, DSH_STATUS_LIGHT_API: apiUrl }
     try {
@@ -171,6 +174,7 @@ function createWindowController(ctx, packageDir, resolveApiUrl) {
         env,
       })
       child = spawned
+      lastLaunch.pid = spawned.pid
       spawned.on('error', () => {
         // Spawn failure: 'exit' may never fire for a failed spawn, so clear the
         // slot here as well - otherwise isAlive() keeps reporting true and the
@@ -204,7 +208,8 @@ function createWindowController(ctx, packageDir, resolveApiUrl) {
       clearInterval(watcher)
       watcher = null
     }
-    if (isAlive()) {
+    // [fix #10] 优先用本实例持有的进程句柄终止窗口，避免按 PID 误杀。
+    if (isAlive() && lastLaunch.pid != null && child.pid === lastLaunch.pid) {
       try {
         child.kill()
       } catch {
@@ -212,21 +217,29 @@ function createWindowController(ctx, packageDir, resolveApiUrl) {
       }
     }
     child = null
-    // Belt-and-braces: a previous window.ps1 instance may still be alive if
-    // it was the one replaced by the single-instance handoff. Terminate any
-    // powershell.exe whose command line runs THIS package's window.ps1, so we
-    // never leave two always-on-top lights stacked on the desktop.
-    if (powershellPath !== null) {
-      // A single quote ends the PowerShell string literal, so any in the path
-      // must be doubled. (A backslash needs no escaping inside single quotes.)
-      const marker = scriptPath.replace(/'/g, "''")
-      execFile(powershellPath, [
-        '-NoProfile', '-NonInteractive', '-Command',
-        `Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" | ` +
-        `Where-Object { $_.CommandLine -and $_.CommandLine.Contains('${marker}') } | ` +
-        `ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`,
-      ], { windowsHide: true, stdio: 'ignore' }, () => {})
-    }
+    if (powershellPath === null) return
+
+    // [fix #10] 只清理本实例启动前的同脚本孤儿，拿到句柄后再核对启动时间。
+    const marker = scriptPath.replace(/'/g, "''")
+    const sweep = String.raw`
+      $cutoff = [DateTimeOffset]::FromUnixTimeMilliseconds(${instanceStartedAt}).UtcDateTime
+      $file = [regex]::Escape('${marker}')
+      $pattern = '\s-File\s+(?:"' + $file + '"|' + $file + ')\s*$'
+      Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" |
+        Where-Object {
+          $_.CreationDate -and $_.CreationDate.ToUniversalTime() -lt $cutoff -and
+          $_.CommandLine -match $pattern
+        } | ForEach-Object {
+          try {
+            $p = Get-Process -Id $_.ProcessId -ErrorAction Stop
+            $null = $p.Handle
+            if ($p.StartTime.ToUniversalTime() -lt $cutoff) { $p.Kill() }
+          } catch {}
+        }`
+    return new Promise((resolve) => {
+      execFile(powershellPath, ['-NoProfile', '-NonInteractive', '-Command', sweep],
+        { windowsHide: true, timeout: 5000 }, () => resolve())
+    })
   }
 
   function resume() {
@@ -234,8 +247,8 @@ function createWindowController(ctx, packageDir, resolveApiUrl) {
   }
 
   function stop() {
-    pause()
     stopped = true
+    return pause()
   }
 
   return { start, ensure, watch, pause, resume, stop, isAlive }
@@ -295,6 +308,18 @@ function readJsonBody(request) {
 }
 
 export async function apply(ctx, config) {
+  const instanceStartedAt = Date.now() // [fix #10] 孤儿扫描以本实例加载时刻为界。
+  // [fix #11] 每个实例独立管理卸载状态，初始化等待期间也能安全退出。
+  let disposed = false
+  let disposal = null
+  const disposers = []
+  let windowController = null
+  let previewTimer = null
+  let doneTimer = null
+  let errorTimer = null
+  let persistChain = Promise.resolve()
+  ctx.effect?.(() => dispose)
+
   const configuredProfileDirectory = process.env.DSH_PROFILE_DIR
   const baseDirectory =
     typeof configuredProfileDirectory === 'string' && configuredProfileDirectory.length > 0
@@ -306,35 +331,41 @@ export async function apply(ctx, config) {
   let settings = { ...DEFAULT_SETTINGS }
   try {
     const raw = await readFile(settingsPath, 'utf8')
+    if (disposed) return dispose
     settings = sanitizeSettings(JSON.parse(raw), DEFAULT_SETTINGS)
   } catch {
+    if (disposed) return dispose
     // Missing, unreadable, or corrupt file: fall back to defaults.
   }
 
-  // Serializes settings file writes across concurrent POSTs.
-  let persistChain = Promise.resolve()
-  async function persistSettings(next) {
-    // Apply in memory FIRST: the sanitizer of a concurrently-arriving request
-    // reads this baseline, so applying it only after the file write is what let
-    // two overlapping POSTs silently drop one side's changes.
-    settings = next
-    // Serialize the file writes: two concurrent requests must not interleave
-    // their temp-file rename steps. `run` is installed as both handlers so one
-    // failed write does not poison the chain for the next request.
+  // [fix #11] 卸载后取消尚未提交的写入，沿用原有的保存失败响应。
+  function requireActive() {
+    if (disposed) throw new Error('dsh-status-light disposed')
+  }
+
+  // [fix #12] 在队列内合并最新已提交的设置，失败的修改不会混入下一次保存。
+  function persistSettings(patch) {
     const run = async () => {
+      requireActive()
+      const next = sanitizeSettings(patch, settings)
       await mkdir(dirname(settingsPath), { recursive: true })
+      requireActive()
       const tempPath = `${settingsPath}.${process.pid}.${Date.now()}.tmp`
       try {
         await writeFile(tempPath, JSON.stringify(next, null, 2), 'utf8')
+        requireActive()
         await rename(tempPath, settingsPath)
       } catch (error) {
         // A failed rename must not leave the temp file behind.
         await unlink(tempPath).catch(() => {})
         throw error
       }
+      // [fix #12] 替换文件成功后才一并提交内存和版本号。
+      settings = next
+      settingsRevision += 1
     }
     persistChain = persistChain.then(run, run)
-    await persistChain
+    return persistChain
   }
 
   // The desktop window needs an absolute URL it can poll from its own process.  // Resolved lazily on every spawn so a Web-server port change is picked up by
@@ -351,14 +382,15 @@ export async function apply(ctx, config) {
     return null
   }
 
-  let windowController = null
   if (resolveApiUrl() === null) {
     ctx.logger?.warn?.('dsh-status-light: web server origin unavailable; desktop window disabled')
   } else {
     try {
       await access(join(packageDir, 'window.ps1'))
-      windowController = createWindowController(ctx, packageDir, resolveApiUrl)
+      if (disposed) return dispose
+      windowController = createWindowController(instanceStartedAt, packageDir, resolveApiUrl)
     } catch {
+      if (disposed) return dispose
       ctx.logger?.warn?.('dsh-status-light: window.ps1 missing; desktop window disabled')
     }
   }
@@ -392,9 +424,6 @@ export async function apply(ctx, config) {
   let sawWork = false
   let doneActive = false
   let previewState = null
-  let previewTimer = null
-  let doneTimer = null
-  let errorTimer = null
   let revision = 0
   let settingsRevision = 0
   let updatedAt = Date.now()
@@ -539,6 +568,7 @@ export async function apply(ctx, config) {
   }
 
   function recompute() {
+    if (disposed) return
     const next = previewState !== null ? previewState : derivedState()
     if (next !== currentState) {
       currentState = next
@@ -585,10 +615,7 @@ export async function apply(ctx, config) {
     }
   }
 
-  // A manual preview is a short-lived demo, never a latch: without an expiry a
-  // single click on the legend would mask every later real state, which is how
-  // a plan review once kept showing the running chase instead of the yellow
-  // "needs your input" light.
+  // [fix #14] 预览只作短时演示，收到真实会话状态时优先恢复真实灯色。
   function clearPreview() {
     clearPreviewTimer()
     if (previewState !== null) {
@@ -597,17 +624,18 @@ export async function apply(ctx, config) {
     }
   }
 
-  function armPreviewTimer() {
-    clearPreviewTimer()
+  function setPreview(state) {
+    if (disposed) return
     const ms = Number(settings.previewTimeoutMs)
-    if (!Number.isFinite(ms) || ms <= 0) return
+    // [fix #14] 0 表示不显示预览，保存为 0 时也立即撤掉已有预览。
+    if (state === null || !Number.isFinite(ms) || ms <= 0) return clearPreview()
+    clearPreviewTimer()
+    previewState = state
+    recompute()
     previewTimer = setTimeout(() => {
       previewTimer = null
-      if (previewState !== null) {
-        previewState = null
-        recompute()
-        bump()
-      }
+      clearPreview()
+      bump()
     }, ms)
   }
 
@@ -626,6 +654,7 @@ export async function apply(ctx, config) {
   }
 
   function scheduleDone() {
+    if (disposed) return
     clearDoneTimer()
     // -1 means "hold until the DSH window regains focus" (the default): the
     // completion light must survive while the user is away from the app.
@@ -658,6 +687,7 @@ export async function apply(ctx, config) {
   }
 
   function scheduleError() {
+    if (disposed) return
     clearErrorTimer()
     if (settings.errorHoldMs <= 0) return
     errorTimer = setTimeout(() => {
@@ -679,6 +709,7 @@ export async function apply(ctx, config) {
   let errorSessions = new Set()
 
   function raiseError(sessionId) {
+    if (disposed) return
     clearPreview()
     errorActive = true
     doneActive = false
@@ -759,6 +790,7 @@ export async function apply(ctx, config) {
   }
 
   function onStatus(sessionId, running) {
+    if (disposed) return
     // Any genuine activity outranks a manual demo: drop the preview so a real
     // run can never be masked by a leftover legend click.
     clearPreview()
@@ -776,7 +808,8 @@ export async function apply(ctx, config) {
       }
       trace('status', sessionId, 'running', 'sessions=' + runningSessions.size)
     } else {
-      const wasRunning = runningSessions.has(sessionId)
+      // [fix #3] 删除前检查两个来源，陌生或重复的停止事件不能触发完成。
+      const tracked = runningSessions.has(sessionId) || clientRunning.has(sessionId)
       runningSessions.delete(sessionId)
       // A stop event is authoritative for this session in the CLIENT view too:
       // a page that closed mid-run will never send another report, so without
@@ -805,19 +838,20 @@ export async function apply(ctx, config) {
       // report clears it, and `done` is re-latched only when work truly ended.
       const stillRunningByEvents = runningSessions.size > 0
       const stillRunningByClient = clientRunning.size > 0
-      if (!stillRunningByEvents && !stillRunningByClient && !errorActive && !pausedForUser) {
+      if (tracked && !stillRunningByEvents && !stillRunningByClient && !errorActive && !pausedForUser) {
         doneActive = true
         // Remember WHICH session just finished: the green light's double-click
         // must reopen the most recent completion, not just any session.
         lastDoneSession = sessionId
         scheduleDone()
       }
-      trace('status', sessionId, 'idle', 'sessions=' + runningSessions.size + ' client=' + clientRunning.size + ' wasTracked=' + wasRunning + ' paused=' + pausedForUser + ' done=' + doneActive)
+      trace('status', sessionId, 'idle', 'sessions=' + runningSessions.size + ' client=' + clientRunning.size + ' wasTracked=' + tracked + ' paused=' + pausedForUser + ' done=' + doneActive)
     }
     recompute()
   }
 
   async function onWaitingWaterfall(request, next) {
+    if (disposed) return typeof next === 'function' ? next() : undefined
     // Waiting for the user is a real state and must win over a demo.
     const kind = request && typeof request === 'object'
       ? (Array.isArray(request.questions) ? 'questions' : 'approval')
@@ -841,25 +875,25 @@ export async function apply(ctx, config) {
     try {
       return typeof next === 'function' ? await next() : undefined
     } finally {
-      liveWaiting = Math.max(0, liveWaiting - 1)
-      trace('waiting', kind, 'leave', 'live=' + liveWaiting + ' recovered=' + recoveredWaiting)
-      // Answering a card resumes the same turn, so a "done" left over from when
-      // the turn paused must not survive it: the user would see green/idle for
-      // the gap between the reply and the resumed run being reported.
-      if (liveWaiting === 0 && doneActive) {
-        doneActive = false
-        clearDoneTimer()
-      }
-      syncWaiting()
-      // Re-read the projection once a live wait ends. Without this the
-      // `recoveredWaiting` counted at startup never went down again, so a card
-      // that was already open when the plugin loaded kept the light amber even
-      // after the user answered it.
-      try {
-        resyncOpenQuestions()
-      } catch (error) {
-        trace('waiting', 'projection', 'resync-failed', String(error && error.message ? error.message : error))
-      }
+      // [fix #11] 等待跨过卸载时保留 next 的结果或异常，跳过状态更新。
+      if (!disposed) finishWaiting(kind)
+    }
+  }
+
+  function finishWaiting(kind) {
+    liveWaiting = Math.max(0, liveWaiting - 1)
+    trace('waiting', kind, 'leave', 'live=' + liveWaiting + ' recovered=' + recoveredWaiting)
+    // 回答后仍可能继续运行，清除暂停期间遗留的完成状态。
+    if (liveWaiting === 0 && doneActive) {
+      doneActive = false
+      clearDoneTimer()
+    }
+    syncWaiting()
+    // 重新读取投影，撤掉加载前已经打开、现在已处理的卡片。
+    try {
+      resyncOpenQuestions()
+    } catch (error) {
+      trace('waiting', 'projection', 'resync-failed', String(error && error.message ? error.message : error))
     }
   }
 
@@ -1002,7 +1036,6 @@ export async function apply(ctx, config) {
       if (best !== null) lastWaitingSession = best
     }
   }
-  const disposers = []
   disposers.push(ctx.on('api-session/status', (sessionId, running) => onStatus(String(sessionId), running === true)))
   // api-session/error carries the failing session id first, so the red light
   // can be tied to the session the user must open to acknowledge it.
@@ -1117,7 +1150,7 @@ export async function apply(ctx, config) {
     // ignore the unknown field.
     auth: 'anonymous',
     handler: async (request, response) => {
-      if (!isTrustedRequest(request)) {
+      if (disposed || !isTrustedRequest(request)) {
         sendJson(response, 403, { ok: false, error: 'forbidden' })
         return
       }
@@ -1139,6 +1172,7 @@ export async function apply(ctx, config) {
         return
       }
       const body = await readJsonBody(request)
+      if (disposed) return sendJson(response, 403, { ok: false, error: 'forbidden' })
       if (!body.ok) {
         sendJson(response, body.status, {
           ok: false,
@@ -1149,24 +1183,17 @@ export async function apply(ctx, config) {
       const action = body.value.action
       try {
         if (action === 'settings') {
-          const next = sanitizeSettings(body.value.settings, settings)
-          await persistSettings(next)
-          // Timings changed while held: re-arm the active hold timers.
+          await persistSettings(body.value.settings)
+          // [fix #11] 文件替换期间可能已卸载，此时只返回保存结果。
+          if (disposed) return sendJson(response, 200, snapshot(wantsTrace))
           if (doneActive) scheduleDone()
           if (errorActive) scheduleError()
-          if (previewState !== null) armPreviewTimer()
-          settingsRevision += 1
+          if (previewState !== null) setPreview(previewState)
           bump()
         } else if (action === 'preview') {
           const requested = body.value.state
           if (requested === null || STATES.indexOf(requested) >= 0) {
-            previewState = requested
-            if (previewState === null) {
-              clearPreviewTimer()
-            } else {
-              armPreviewTimer()
-            }
-            recompute()
+            setPreview(requested)
             bump()
           } else {
             sendJson(response, 400, { ok: false, error: 'invalid-state' })
@@ -1250,21 +1277,25 @@ export async function apply(ctx, config) {
     },
   })
 
-  // Launch the desktop window for the persisted enable state.
+  disposers.push(disposeRoute)
   syncWindow()
+  return dispose
 
-  return () => {
-    if (windowController !== null) windowController.stop()
-    disposeRoute()
+  // [fix #11] effect 和返回值共用一次清理，先停定时器，再等写入和窗口清理结束。
+  function dispose() {
+    if (disposed) return disposal
+    disposed = true
     clearPreviewTimer()
     clearDoneTimer()
     clearErrorTimer()
-    for (const dispose of disposers) {
+    disposal = Promise.all([windowController?.stop(), persistChain.catch(() => {})]).then(() => {})
+    for (const unregister of disposers) {
       try {
-        if (typeof dispose === 'function') dispose()
+        if (typeof unregister === 'function') unregister()
       } catch {
         // Ignore teardown failures during unload.
       }
     }
+    return disposal
   }
 }

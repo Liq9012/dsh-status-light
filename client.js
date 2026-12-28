@@ -10,6 +10,7 @@ window.__ModuleLoader__.load({
 
     const STATES = ['idle', 'running', 'done', 'waiting', 'error']
     const SIZES = ['small', 'medium', 'large']
+    const LAYOUTS = ['vertical', 'horizontal']
     const BRIGHTNESS = ['low', 'medium', 'high']
     const GLOW_LEVELS = ['off', 'low', 'high']
     // 10% per step: the dropdown keeps the body visible at every choice while
@@ -32,6 +33,9 @@ window.__ModuleLoader__.load({
       'panel.legendRestore': '恢复自动',
       'panel.legendRestoreHint': '恢复自动状态，跟随真实运行状态',
       'panel.size': '尺寸',
+      'panel.layout': '布局',
+      'panel.layoutVertical': '纵向',
+      'panel.layoutHorizontal': '横向',
       'panel.opacity': '不透明度（红绿灯主体）',
       'panel.brightness': '亮度',
       'panel.glow': '光晕',
@@ -41,7 +45,7 @@ window.__ModuleLoader__.load({
       'brightness.low': '低',
       'brightness.medium': '中',
       'brightness.high': '高',
-      'panel.chaseMs': '跑马灯间隔（毫秒）',
+      'panel.chaseMs': '跑马灯周期（毫秒）',
       'panel.blinkMs': '闪烁间隔（毫秒）',
       'panel.breathMs': '呼吸周期',
       'breath.2000': '快（2 秒）',
@@ -60,7 +64,7 @@ window.__ModuleLoader__.load({
       'state.waiting': '等待用户确认',
       'state.error': '报错 / 任务中断',
       'legend.idle': '三灯呼吸',
-      'legend.running': '绿黄红跑马灯',
+      'legend.running': '红黄绿跑马灯',
       'legend.done': '绿灯闪烁',
       'legend.waiting': '黄灯闪烁',
       'legend.error': '红灯闪烁',
@@ -80,6 +84,9 @@ window.__ModuleLoader__.load({
       'panel.legendRestore': 'Resume auto',
       'panel.legendRestoreHint': 'Return to the real run state',
       'panel.size': 'Size',
+      'panel.layout': 'Layout',
+      'panel.layoutVertical': 'Vertical',
+      'panel.layoutHorizontal': 'Horizontal',
       'panel.opacity': 'Opacity (traffic-light body)',
       'panel.brightness': 'Brightness',
       'panel.glow': 'Glow',
@@ -89,7 +96,7 @@ window.__ModuleLoader__.load({
       'brightness.low': 'Low',
       'brightness.medium': 'Medium',
       'brightness.high': 'High',
-      'panel.chaseMs': 'Chase interval (ms)',
+      'panel.chaseMs': 'Chase cycle (ms)',
       'panel.blinkMs': 'Blink interval (ms)',
       'panel.breathMs': 'Breathing cycle',
       'breath.2000': 'Fast (2s)',
@@ -108,7 +115,7 @@ window.__ModuleLoader__.load({
       'state.waiting': 'Waiting for confirmation',
       'state.error': 'Error / interrupted',
       'legend.idle': 'All three breathing',
-      'legend.running': 'Green-yellow-red chase',
+      'legend.running': 'Red-yellow-green chase',
       'legend.done': 'Green blink',
       'legend.waiting': 'Yellow blink',
       'legend.error': 'Red blink',
@@ -124,13 +131,14 @@ body[data-ds-dark-theme] .dshsl-root{--dshsl-green:#57c37d;--dshsl-yellow:#f0b45
 
 /* ---- traffic light ---- */
 .dshsl-light{display:inline-flex;align-items:center;gap:8px}
-.dshsl-housing{box-sizing:border-box;display:flex;flex-direction:column;align-items:center;justify-content:space-evenly;padding:6px 5px;border-radius:10px;background:#2b2f36;border:1px solid #4a505a;box-shadow:var(--dsw-shadow-lv2,0 6px 18px rgba(0,0,0,.24))}
+.dshsl-housing{box-sizing:border-box;display:flex;flex-direction:column;align-items:center;width:var(--dshsl-short);border-radius:999px;background:#2b2f36;border:1px solid #4a505a;box-shadow:var(--dsw-shadow-lv2,0 6px 18px rgba(0,0,0,.24))}
+.dshsl-horizontal .dshsl-housing{flex-direction:row;width:auto;height:var(--dshsl-short)}
 .dshsl-lamp{display:block;border-radius:50%;background:var(--dshsl-off);box-shadow:inset 0 0 3px rgba(0,0,0,.35)}
-.dshsl-size-small .dshsl-housing{width:26px;padding:4px 3px;gap:3px}
+.dshsl-size-small .dshsl-housing{--dshsl-short:26px;padding:6px;gap:3px}
 .dshsl-size-small .dshsl-lamp{width:12px;height:12px}
-.dshsl-size-medium .dshsl-housing{width:34px;padding:6px 5px;gap:4px}
+.dshsl-size-medium .dshsl-housing{--dshsl-short:34px;padding:7px;gap:4px}
 .dshsl-size-medium .dshsl-lamp{width:17px;height:17px}
-.dshsl-size-large .dshsl-housing{width:46px;padding:8px 6px;gap:5px}
+.dshsl-size-large .dshsl-housing{--dshsl-short:46px;padding:10px;gap:5px}
 .dshsl-size-large .dshsl-lamp{width:24px;height:24px}
 .dshsl-lamp-green{background:var(--dshsl-off)}
 .dshsl-lamp-yellow{background:var(--dshsl-off)}
@@ -138,19 +146,16 @@ body[data-ds-dark-theme] .dshsl-root{--dshsl-green:#57c37d;--dshsl-yellow:#f0b45
 
 /* idle: all three breathe together (3s cycle, matching window.ps1's idle ramp) */
 .dshsl-mode-idle .dshsl-lamp{animation:dshsl-breathe var(--dshsl-breath,3s) ease-in-out infinite}
-.dshsl-mode-idle .dshsl-lamp-green{background:var(--dshsl-green);box-shadow:0 0 var(--dshsl-glow) var(--dshsl-green)}
-.dshsl-mode-idle .dshsl-lamp-yellow{background:var(--dshsl-yellow);box-shadow:0 0 var(--dshsl-glow) var(--dshsl-yellow)}
-.dshsl-mode-idle .dshsl-lamp-red{background:var(--dshsl-red);box-shadow:0 0 var(--dshsl-glow) var(--dshsl-red)}
+.dshsl-mode-idle .dshsl-lamp-green,.dshsl-mode-running .dshsl-lamp-green{background:var(--dshsl-green);box-shadow:0 0 var(--dshsl-glow) var(--dshsl-green)}
+.dshsl-mode-idle .dshsl-lamp-yellow,.dshsl-mode-running .dshsl-lamp-yellow{background:var(--dshsl-yellow);box-shadow:0 0 var(--dshsl-glow) var(--dshsl-yellow)}
+.dshsl-mode-idle .dshsl-lamp-red,.dshsl-mode-running .dshsl-lamp-red{background:var(--dshsl-red);box-shadow:0 0 var(--dshsl-glow) var(--dshsl-red)}
 @keyframes dshsl-breathe{0%,100%{opacity:.2;filter:brightness(.55)}50%{opacity:1;filter:brightness(1.12)}}
 
-/* running: green -> yellow -> red chase. Three equal thirds with no dead gap,
-   matching the desktop window's 3-step cycle of chaseMs. */
-.dshsl-mode-running .dshsl-lamp-green{animation:dshsl-chase-g var(--dshsl-chase) steps(1,end) infinite}
-.dshsl-mode-running .dshsl-lamp-yellow{animation:dshsl-chase-y var(--dshsl-chase) steps(1,end) infinite}
-.dshsl-mode-running .dshsl-lamp-red{animation:dshsl-chase-r var(--dshsl-chase) steps(1,end) infinite}
-@keyframes dshsl-chase-g{0%,33.33%{background:var(--dshsl-green);box-shadow:0 0 var(--dshsl-glow) var(--dshsl-green)}33.34%,100%{background:var(--dshsl-off);box-shadow:none}}
-@keyframes dshsl-chase-y{0%,33.33%{background:var(--dshsl-off);box-shadow:none}33.34%,66.66%{background:var(--dshsl-yellow);box-shadow:0 0 var(--dshsl-glow) var(--dshsl-yellow)}66.67%,100%{background:var(--dshsl-off);box-shadow:none}}
-@keyframes dshsl-chase-r{0%,66.66%{background:var(--dshsl-off);box-shadow:none}66.67%,100%{background:var(--dshsl-red);box-shadow:0 0 var(--dshsl-glow) var(--dshsl-red)}}
+/* Approximate the desktop cosine with peaks at 0, 1/3 and 2/3 of chaseMs. */
+.dshsl-mode-running .dshsl-lamp{animation:dshsl-chase var(--dshsl-chase) cubic-bezier(.37,0,.63,1) infinite}
+.dshsl-mode-running .dshsl-lamp-yellow{animation-delay:calc(var(--dshsl-chase) * -2 / 3)}
+.dshsl-mode-running .dshsl-lamp-green{animation-delay:calc(var(--dshsl-chase) / -3)}
+@keyframes dshsl-chase{0%,100%{opacity:1}50%{opacity:0}}
 
 /* blink effects: one animation cycle = on + off, i.e. 2 x blinkMs, which is
    exactly the desktop window's period. */
@@ -165,7 +170,7 @@ body[data-ds-dark-theme] .dshsl-root{--dshsl-green:#57c37d;--dshsl-yellow:#f0b45
 
 @media (prefers-reduced-motion: reduce){
   .dshsl-mode-idle .dshsl-lamp{animation:none;opacity:1;filter:none}
-  .dshsl-mode-running .dshsl-lamp-green,.dshsl-mode-running .dshsl-lamp-yellow,.dshsl-mode-running .dshsl-lamp-red{animation:none;background:var(--dshsl-green)}
+  .dshsl-mode-running .dshsl-lamp{animation:none}
   .dshsl-mode-done .dshsl-lamp-green,.dshsl-mode-error .dshsl-lamp-red,.dshsl-mode-waiting .dshsl-lamp-yellow{animation:none;background:var(--dshsl-yellow)}
   .dshsl-mode-done .dshsl-lamp-green{background:var(--dshsl-green)}
   .dshsl-mode-error .dshsl-lamp-red{background:var(--dshsl-red)}
@@ -224,6 +229,7 @@ body[data-ds-dark-theme] .dshsl-root{--dshsl-green:#57c37d;--dshsl-yellow:#f0b45
         {
           className:
             'dshsl-root dshsl-light dshsl-size-' + size + ' dshsl-mode-' + state +
+            (settings.layout === 'horizontal' ? ' dshsl-horizontal' : '') +
             (settings.glow === 'off' ? ' dshsl-noglow' : ''),
           style,
           role: 'img',
@@ -232,9 +238,9 @@ body[data-ds-dark-theme] .dshsl-root{--dshsl-green:#57c37d;--dshsl-yellow:#f0b45
         h(
           'div',
           { className: 'dshsl-housing', 'aria-hidden': true },
-          h('span', { className: 'dshsl-lamp dshsl-lamp-green' }),
-          h('span', { className: 'dshsl-lamp dshsl-lamp-yellow' }),
           h('span', { className: 'dshsl-lamp dshsl-lamp-red' }),
+          h('span', { className: 'dshsl-lamp dshsl-lamp-yellow' }),
+          h('span', { className: 'dshsl-lamp dshsl-lamp-green' }),
         ),
         props.children || null,
       )
@@ -257,9 +263,9 @@ body[data-ds-dark-theme] .dshsl-root{--dshsl-green:#57c37d;--dshsl-yellow:#f0b45
           style: { display: 'block' },
         },
         h('rect', { x: 6, y: 2, width: 12, height: 20, rx: 4 }),
-        h('circle', { cx: 12, cy: 7, r: 2, fill: '#3a9d5d', stroke: 'none' }),
+        h('circle', { cx: 12, cy: 7, r: 2, fill: '#e05555', stroke: 'none' }),
         h('circle', { cx: 12, cy: 12, r: 2, fill: '#e0a046', stroke: 'none' }),
-        h('circle', { cx: 12, cy: 17, r: 2, fill: '#e05555', stroke: 'none' }),
+        h('circle', { cx: 12, cy: 17, r: 2, fill: '#3a9d5d', stroke: 'none' }),
       )
     }
 
@@ -270,6 +276,7 @@ body[data-ds-dark-theme] .dshsl-root{--dshsl-green:#57c37d;--dshsl-yellow:#f0b45
         settings: {
           position: 'bottom-right',
           size: 'medium',
+          layout: 'vertical',
           chaseMs: 400,
           blinkMs: 500,
           breathMs: 3000,
@@ -689,6 +696,28 @@ body[data-ds-dark-theme] .dshsl-root{--dshsl-green:#57c37d;--dshsl-yellow:#f0b45
                 h(
                   'div',
                   { className: 'dshsl-field' },
+                  h('span', { className: 'dshsl-label' }, t('panel.layout')),
+                  h(
+                    'div',
+                    { className: 'dshsl-seg' },
+                    LAYOUTS.map((layout) =>
+                      h(
+                        'button',
+                        {
+                          key: 'layout-' + layout,
+                          type: 'button',
+                          className: 'dshsl-seg-btn' + (settings.layout === layout ? ' dshsl-seg-on' : ''),
+                          'aria-pressed': settings.layout === layout,
+                          onClick: () => applySetting({ layout }),
+                        },
+                        t(layout === 'vertical' ? 'panel.layoutVertical' : 'panel.layoutHorizontal'),
+                      ),
+                    ),
+                  ),
+                ),
+                h(
+                  'div',
+                  { className: 'dshsl-field' },
                   h('span', { className: 'dshsl-label' }, t('panel.brightness')),
                   h(
                     'div',
@@ -817,7 +846,7 @@ body[data-ds-dark-theme] .dshsl-root{--dshsl-green:#57c37d;--dshsl-yellow:#f0b45
                         'aria-pressed': snapshot.previewState === state,
                         onClick: () => preview(state),
                       },
-                      h(TrafficLight, { state, settings: { size: 'small', chaseMs: settings.chaseMs, blinkMs: settings.blinkMs, breathMs: settings.breathMs, glow: settings.glow }, label: t('state.' + state) }),
+                      h(TrafficLight, { state, settings: { ...settings, size: 'small' }, label: t('state.' + state) }),
                       h(
                         'span',
                         null,
