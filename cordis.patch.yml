@@ -1,4 +1,4 @@
 # Agent status light: one Host row plus its own Client half inside the bundle.
 - insert:
     - id: dsh-status-light
-      name: '@local/dsh-status-light'
+      name: '@liq9012/dsh-status-light'

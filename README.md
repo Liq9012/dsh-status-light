@@ -60,41 +60,41 @@ the DSH window is in the background.
 
 ## 安装
 
-本插件是一个 **DSH bundle**（`package.json` 的 `dsh.bundle.patch` 指向 `cordis.patch.yml`）。
+本插件是一个 **DSH bundle**。在 DSH 的 **插件 → 添加插件** 对话框里粘贴下面任一地址即可。
 
-1. 取得代码目录，例如 `D:\plugins\dsh-status-light`。
-2. 在 profile 的 `package.json`（如 `~/.dsh/profiles/desktop/package.json`）里登记 bundle 与依赖：
+### 方式一：npm 包名
 
-```json
-{
-  "dsh": { "profile": { "bundles": ["@local/dsh-status-light"] } },
-  "dependencies": { "@local/dsh-status-light": "link:D:/plugins/dsh-status-light" }
-}
+```
+@liq9012/dsh-status-light
 ```
 
-3. 重新打开 DSH（或在插件管理里启用）；左侧栏出现「运行状态灯」即为安装成功。
+### 方式二：GitHub 仓库地址
 
-也可以把它当作普通插件安装：放进 profile 的 `node_modules`，再在该 profile 的 `cordis.patch.yml` 里插入一行。
-两种方式等价，任选其一。
-
-```yaml
-# <profile>/cordis.patch.yml
-- insert:
-    - id: dsh-status-light
-      name: '@local/dsh-status-light'
+```
+https://github.com/Liq9012/dsh-status-light
 ```
 
-本机开发时可以直接做成 junction/symlink，改代码即时生效：
+安装后重启 DSH（或在插件页启用）；左侧栏出现「运行状态灯」即为成功。
+
+### 方式三：本机目录（开发用）
+
+克隆仓库后，在 **添加插件** 里填该目录的绝对路径即可：
+
+```
+D:\plugins\dsh-status-light
+```
+
+开发时可以把目录做成 junction，改代码即时生效：
 
 ```powershell
 New-Item -ItemType Junction `
-  -Path "$env:USERPROFILE\.dsh\profiles\desktop\node_modules\@local\dsh-status-light" `
+  -Path "$env:USERPROFILE\.dsh\profiles\desktop\node_modules\@liq9012\dsh-status-light" `
   -Target "D:\plugins\dsh-status-light"
 ```
 
-## 用你自己的包名发布
+## 改名发布
 
-仓库里默认用 `@local/dsh-status-light`。如果你想换成自己的名字，需要**同时**改三处，
+如果你 fork 后想用自己的名字发布，需要**同时**改三处，保证三者一致，
 再重新安装一次插件（不要手改 profile 的 package.json）：
 
 1. `package.json` → `name`

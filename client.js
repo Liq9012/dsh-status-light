@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: '@local/dsh-status-light',
+  id: '@liq9012/dsh-status-light',
   factory(require) {
     const React = require('react')
     const h = React.createElement
