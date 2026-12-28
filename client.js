@@ -7,6 +7,7 @@ window.__ModuleLoader__.load({
     const API = '/api/dsh-status-light/state'
     const REQUEST_HEADER = 'x-dsh-status-light-request'
     const POLL_MS = 600
+    const POLL_TIMEOUT_MS = 5000
 
     const STATES = ['idle', 'running', 'done', 'waiting', 'error']
     const SIZES = ['small', 'medium', 'large']
@@ -356,7 +357,8 @@ body[data-ds-dark-theme] .dshsl-housing{background:var(--sl-base)}
       let error = null
       let lastKey = ''
       const listeners = new Set()
-      let inFlight = false
+      let inFlight = null
+      let disposed = false
       // Consumers of open requests. A request is dispatched at most once because
       // takeOpenRequest only runs on a strict openRevision increase.
       let openHandlers = []
@@ -371,6 +373,7 @@ body[data-ds-dark-theme] .dshsl-housing{background:var(--sl-base)}
         // earlier version) would unregister the page's only navigator and every
         // double-click after the first would silently do nothing.
         for (const fn of openHandlers) {
+          if (disposed) break
           try {
             fn(request)
           } catch {
@@ -381,6 +384,7 @@ body[data-ds-dark-theme] .dshsl-housing{background:var(--sl-base)}
 
       function notify() {
         for (const fn of listeners) {
+          if (disposed) break
           try {
             fn()
           } catch {
@@ -390,11 +394,16 @@ body[data-ds-dark-theme] .dshsl-housing{background:var(--sl-base)}
       }
 
       async function poll() {
-        if (inFlight) return
-        inFlight = true
+        if (disposed || inFlight) return
+        const controller = new AbortController()
+        inFlight = controller
+        // Keep the deadline active while the response body is being read.
+        const timeout = setTimeout(() => controller.abort(), POLL_TIMEOUT_MS)
         try {
-          const response = await fetch(API, { cache: 'no-store' })
+          const response = await fetch(API, { cache: 'no-store', signal: controller.signal })
           const payload = await response.json()
+          if (disposed) return
+          if (controller.signal.aborted) throw new Error('poll-timeout')
           if (!response.ok || payload === null || payload.ok !== true) throw new Error('http-' + response.status)
           const prev = snapshot
           const openRev = Number(payload.openRevision) || 0
@@ -429,12 +438,13 @@ body[data-ds-dark-theme] .dshsl-housing{background:var(--sl-base)}
             lastOpenRevision = openRev
           }
         } catch {
-          if (error === null) {
+          if (!disposed && error === null) {
             error = true
             notify()
           }
         } finally {
-          inFlight = false
+          clearTimeout(timeout)
+          inFlight = null
         }
       }
 
@@ -463,6 +473,10 @@ body[data-ds-dark-theme] .dshsl-housing{background:var(--sl-base)}
         getError: () => error,
         subscribe,
         poll,
+        dispose() {
+          disposed = true
+          if (inFlight) inFlight.abort()
+        },
         post,
         // Register a consumer for double-click requests. Returns an unsubscribe.
         onOpen: (fn) => {
@@ -528,7 +542,10 @@ body[data-ds-dark-theme] .dshsl-housing{background:var(--sl-base)}
         ctx.effect(() => {
           store.poll()
           const id = setInterval(() => store.poll(), POLL_MS)
-          return () => clearInterval(id)
+          return () => {
+            clearInterval(id)
+            store.dispose()
+          }
         })
 
         // ---- double-click on the desktop light ----

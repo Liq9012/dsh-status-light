@@ -193,7 +193,7 @@ public class LayerSurface : IDisposable {
   [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr d, IntPtr o);
   [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr o);
   [DllImport("gdi32.dll")] static extern IntPtr CreateDIBSection(IntPtr d, ref BI bi, uint usage, out IntPtr bits, IntPtr sec, uint off);
-  [DllImport("user32.dll")] static extern bool UpdateLayeredWindow(IntPtr h, IntPtr dd, ref POINT pd, ref SIZE sz, IntPtr sd, ref POINT ps, uint key, ref BLEND bl, uint flags);
+  [DllImport("user32.dll", SetLastError = true)] static extern bool UpdateLayeredWindow(IntPtr h, IntPtr dd, ref POINT pd, ref SIZE sz, IntPtr sd, ref POINT ps, uint key, ref BLEND bl, uint flags);
   [DllImport("gdi32.dll")] static extern bool GdiFlush();
 
   IntPtr memDc = IntPtr.Zero, hBitmap = IntPtr.Zero, oldObj = IntPtr.Zero, bits = IntPtr.Zero;
@@ -240,7 +240,12 @@ public class LayerSurface : IDisposable {
       for (int x = 0; x < width; x++) {
         int si = row + x * 4;
         byte a = src[si + 3];
-        // Always overwrite transparent pixels too, since dstBuffer is reused.
+        if (a == 0) {
+          // Clear all channels left by the previous frame in this reused buffer.
+          dstBuffer[o] = dstBuffer[o + 1] = dstBuffer[o + 2] = dstBuffer[o + 3] = 0;
+          o += 4;
+          continue;
+        }
         dstBuffer[o]     = (byte)((src[si]     * a + 127) / 255);
         dstBuffer[o + 1] = (byte)((src[si + 1] * a + 127) / 255);
         dstBuffer[o + 2] = (byte)((src[si + 2] * a + 127) / 255);
@@ -251,6 +256,7 @@ public class LayerSurface : IDisposable {
     Marshal.Copy(dstBuffer, 0, bits, width * height * 4);
     GdiFlush();
   }
+  public int LastPresentError { get; private set; }
   public bool Present(IntPtr hwnd, int x, int y, int opacity) {
     POINT pd = new POINT(); pd.X = x; pd.Y = y;
     SIZE sz = new SIZE(); sz.cx = width; sz.cy = height;
@@ -262,7 +268,9 @@ public class LayerSurface : IDisposable {
     // global opacity once, in the compositor. Scaling the pixels here instead
     // would multiply opacity twice: invisible at low settings, flat at high ones.
     bl.Op = 0; bl.Flags = 0; bl.SrcAlpha = (byte)opacity; bl.AlphaFmt = 1;   // AC_SRC_ALPHA
-    return UpdateLayeredWindow(hwnd, IntPtr.Zero, ref pd, ref sz, memDc, ref ps, 0, ref bl, 2);
+    bool ok = UpdateLayeredWindow(hwnd, IntPtr.Zero, ref pd, ref sz, memDc, ref ps, 0, ref bl, 2);
+    LastPresentError = ok ? 0 : Marshal.GetLastWin32Error();
+    return ok;
   }
   public void Dispose() {
     if (disposed) return;
@@ -332,7 +340,6 @@ $script:settings = @{
 $script:lit = @(0.62, 0.62, 0.62)  # Red / yellow / green in both layouts.
 $script:lastPoll = -10000
 $script:sw = [System.Diagnostics.Stopwatch]::StartNew()
-$script:pollBusy = $false
 $script:scratch = $null
 # Reused ARGB transfer buffer for the LockBits copy (see Render-Pixels).
 $script:frameBuf = $null
@@ -474,15 +481,20 @@ function Get-DesiredLocation {
 function New-CapsulePath {
   param([int]$x, [int]$y, [int]$w, [int]$h)
   $p = [System.Drawing.Drawing2D.GraphicsPath]::new()
-  if ($w -gt $h) {
-    $p.AddArc($x, $y, $h, $h, 90, 180)
-    $p.AddArc($x + $w - $h, $y, $h, $h, 270, 180)
-  } else {
-    $p.AddArc($x, $y, $w, $w, 180, 180)
-    $p.AddArc($x, $y + $h - $w, $w, $w, 0, 180)
+  try {
+    if ($w -gt $h) {
+      $p.AddArc($x, $y, $h, $h, 90, 180)
+      $p.AddArc($x + $w - $h, $y, $h, $h, 270, 180)
+    } else {
+      $p.AddArc($x, $y, $w, $w, 180, 180)
+      $p.AddArc($x, $y + $h - $w, $w, $w, 0, 180)
+    }
+    $p.CloseFigure()
+    return $p
+  } catch {
+    $p.Dispose()
+    throw
   }
-  $p.CloseFigure()
-  return $p
 }
 
 function Render-Pixels {
@@ -492,11 +504,12 @@ function Render-Pixels {
   $w = $geo.w
   $h = $geo.h
 
-  if ($null -eq $script:scratch -or $script:scratch.Width -ne $w -or $script:scratch.Height -ne $h) {
-    if ($null -ne $script:scratch) { $script:scratch.Dispose() }
-    $script:scratch = [System.Drawing.Bitmap]::new($w, $h, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
-  }
   $bmp = $script:scratch
+  if ($null -eq $bmp -or $bmp.Width -ne $w -or $bmp.Height -ne $h) {
+    $bmp = [System.Drawing.Bitmap]::new($w, $h, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    if ($null -ne $script:scratch) { $script:scratch.Dispose() }
+    $script:scratch = $bmp
+  }
   $m = $geo.margin
   $level = [string]$script:settings.brightness
   $scale = $script:brightnessScale[$level]
@@ -504,9 +517,9 @@ function Render-Pixels {
   $lift = $script:brightnessLift[$level]
   if ($null -eq $lift) { $lift = 0.0 }
 
-  $g = [System.Drawing.Graphics]::FromImage($bmp)
-  $path = $brush = $null
+  $g = $path = $brush = $null
   try {
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
     # Clear all four channels. Only the silhouette and circle edges need AA.
     $g.Clear([System.Drawing.Color]::FromArgb(0, 0, 0, 0))
     $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
@@ -542,13 +555,14 @@ function Render-Pixels {
   } finally {
     if ($null -ne $brush) { $brush.Dispose() }
     if ($null -ne $path) { $path.Dispose() }
-    $g.Dispose()
+    if ($null -ne $g) { $g.Dispose() }
   }
   $tDraw = $script:perfSw.Elapsed.TotalMilliseconds
 
   $rect = New-Object System.Drawing.Rectangle(0, 0, $w, $h)
-  $data = $bmp.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::ReadOnly, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+  $data = $null
   try {
+    $data = $bmp.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::ReadOnly, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
     $stride = $data.Stride
     # Reuse the transfer buffer: a fresh byte[] here allocated ~100 KB per frame
     # (60/s) purely to be garbage after the copy.
@@ -559,7 +573,7 @@ function Render-Pixels {
     $src = $script:frameBuf
     [System.Runtime.InteropServices.Marshal]::Copy($data.Scan0, $src, 0, $src.Length)
   } finally {
-    $bmp.UnlockBits($data)
+    if ($null -ne $data) { $bmp.UnlockBits($data) }
   }
 
   # Hand the raw straight-alpha rows to LayerSurface, which premultiplies in
@@ -593,8 +607,7 @@ function Push-Layered {
   $ok = $surface.Present($script:form.Handle, $x, $y, $opacity)
   $script:renderCount += 1
   if (-not $ok) {
-    $err = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
-    Write-Log "UpdateLayeredWindow failed err=$err"
+    Write-Log "UpdateLayeredWindow failed err=$($surface.LastPresentError)"
   } elseif ($script:renderCount -le 5) {
     Write-Log "present #$($script:renderCount) opacity=$($script:settings.opacity) constAlpha=$opacity"
   }
@@ -739,73 +752,179 @@ function Show-LightMenu {
 # when the Host is restarting) would freeze the animation and make the light
 # itself look hung - the exact symptom the user reported. The POST is queued on
 # a dedicated runspace and the tick returns immediately.
-# TWO runspaces, one for polls and one for actions: a runspace runs at most one
-# pipeline at a time, and a double-click fires exactly when a poll is most
-# likely still in flight, so sharing one would make the colliding BeginInvoke
-# throw and silently drop the user's open action.
-try {
-  $script:pollRunspace = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace()
-  $script:pollRunspace.Open()
-} catch {
-  $script:pollRunspace = $null
-  Write-Log "poll runspace unavailable: $($_.Exception.Message)"
-}
-try {
-  $script:actionRunspace = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace()
-  $script:actionRunspace.Open()
-} catch {
-  $script:actionRunspace = $null
-  Write-Log "action runspace unavailable: $($_.Exception.Message)"
+# Polls and actions each own a runspace. Only the UI thread updates these
+# records. A retired poll stays in inflight until BOTH async operations finish.
+$script:inflight = New-Object System.Collections.Generic.List[object]
+$script:actionQueue = New-Object System.Collections.Generic.List[object]
+$script:currentAction = $null
+$script:currentPoll = $null
+$script:pollSequence = 0L
+$script:pollRunspace = $null
+$script:actionRunspace = $null
+
+function Close-LightResource($resource) {
+  if ($resource -is [IDisposable]) {
+    try { $resource.Dispose() } catch { Write-Log "dispose failed: $($_.Exception.Message)" }
+  }
 }
 
-# Pipelines created for fire-and-forget work. BeginInvoke returns immediately
-# and a PowerShell pipeline object does NOT dispose itself when its script ends
-# (an earlier comment here claimed it did): without a sweep, one pipeline object
-# per poll (every 600 ms) accumulates as pure garbage-collector pressure. Each
-# finished pipeline is disposed by Sweep-Pipelines on the next tick.
-# Only the UI thread touches this list, so a plain List is safe.
-$script:inflight = New-Object System.Collections.Generic.List[object]
+function New-LightRunspace($label) {
+  $rs = $null
+  try {
+    $rs = [runspacefactory]::CreateRunspace()
+    $rs.Open()
+    return $rs
+  } catch {
+    Write-Log "$label runspace unavailable: $($_.Exception.Message)"
+    Close-LightResource $rs
+  }
+}
+
+function Start-LightPipeline($rs, $label, [scriptblock]$work, [object[]]$arguments) {
+  $entry = @{ Label = $label; Pipeline = $null; Handle = $null; StopHandle = $null; RetiredRunspace = $null }
+  try {
+    $ps = $entry.Pipeline = [powershell]::Create()
+    $ps.Runspace = $rs
+    [void]$ps.AddScript($work, $true)
+    foreach ($argument in $arguments) { [void]$ps.AddArgument($argument) }
+    # Register before starting so no successful BeginInvoke goes untracked.
+    $script:inflight.Add($entry)
+    $entry.Handle = $ps.BeginInvoke()
+    return $entry
+  } catch {
+    Write-Log "$label submit failed: $($_.Exception.Message)"
+    [void]$script:inflight.Remove($entry)
+    Close-LightResource $entry.Pipeline
+  }
+}
+
+function Stop-LightPipeline($entry) {
+  if ($entry.Handle.IsCompleted -or $null -ne $entry.StopHandle) { return }
+  try {
+    $entry.StopHandle = $entry.Pipeline.BeginStop($null, $null)
+  } catch {
+    Write-Log "$($entry.Label) stop failed: $($_.Exception.Message)"
+  }
+}
+
+function Complete-LightPipeline($entry) {
+  $ps = $entry.Pipeline
+  $outputBuffer = $null
+  try {
+    if ($null -ne $entry.StopHandle) {
+      try { $ps.EndStop($entry.StopHandle) }
+      catch { Write-Log "$($entry.Label) EndStop failed: $($_.Exception.Message)" }
+    }
+    $outputBuffer = $ps.EndInvoke($entry.Handle)
+    if ($ps.Streams.Error.Count -gt 0) {
+      foreach ($err in $ps.Streams.Error) { Write-Log "$($entry.Label) error: $err" }
+      return $false
+    }
+    return $true
+  } catch {
+    $reason = $ps.InvocationStateInfo.Reason
+    if ($null -eq $reason) { $reason = $_.Exception }
+    Write-Log "$($entry.Label) failed: $($reason.Message)"
+    return $false
+  } finally {
+    Close-LightResource $outputBuffer
+    # PS 5.1 async results have no Dispose. EndInvoke/EndStop close their
+    # wait handles. Also dispose any result implementing IDisposable.
+    Close-LightResource $entry.Handle
+    Close-LightResource $entry.StopHandle
+    Close-LightResource $ps
+    Close-LightResource $entry.RetiredRunspace
+  }
+}
 
 function Sweep-Pipelines {
-  if ($script:inflight.Count -eq 0) { return }
-  for ($i = $script:inflight.Count - 1; $i -ge 0; $i--) {
-    $done = $false
-    try {
-      $state = $script:inflight[$i].InvocationStateInfo.State
-      $done = ($state -eq 'Completed') -or ($state -eq 'Failed') -or ($state -eq 'Stopped')
-    } catch { $done = $true }
-    if ($done) {
-      try { $script:inflight[$i].Dispose() } catch { }
-      $script:inflight.RemoveAt($i)
+  $pollSucceeded = $false
+  if ($null -ne $script:currentPoll -and $script:sw.ElapsedMilliseconds -ge $script:currentPoll.Deadline) {
+    $expired = $script:currentPoll
+    $script:currentPoll = $null
+    Write-Log "$($expired.Label) timed out"
+    if (-not $expired.Handle.IsCompleted) {
+      # Stop/Dispose can wait for synchronous I/O. Detach now, reap later.
+      $expired.RetiredRunspace = $script:pollRunspace
+      $script:pollRunspace = $null
+      Stop-LightPipeline $expired
     }
   }
+
+  for ($i = $script:inflight.Count - 1; $i -ge 0; $i--) {
+    $entry = $script:inflight[$i]
+    if (-not $entry.Handle.IsCompleted) { continue }
+    if ($null -ne $entry.StopHandle -and -not $entry.StopHandle.IsCompleted) { continue }
+    $ok = Complete-LightPipeline $entry
+    $script:inflight.RemoveAt($i)
+    if ($entry -eq $script:currentAction) {
+      $script:currentAction = $null
+      if ($ok) { Write-Log "$($entry.Label) sent" }
+    } elseif ($entry -eq $script:currentPoll) {
+      $pollSucceeded = $ok
+      if (-not $ok) { $script:currentPoll = $null }
+    }
+  }
+  if ($script:actionQueue.Count -gt 0) { Start-NextAction }
+  # Enqueue can precede completion. Cache the payload on its owner, but only
+  # EndInvoke can release the slot and authorize applying that payload.
+  if (-not $script:pollQueue.IsEmpty) { Receive-PollResults }
+  if ($pollSucceeded) {
+    $data = $script:currentPoll.Data
+    $script:currentPoll = $null
+    Apply-PollResult $data
+  }
+}
+
+function Close-LightPipelines {
+  $script:actionQueue.Clear()
+  foreach ($entry in $script:inflight) { Stop-LightPipeline $entry }
+  foreach ($entry in $script:inflight) { [void](Complete-LightPipeline $entry) }
+  $script:inflight.Clear()
+  $script:currentAction = $null
+  $script:currentPoll = $null
+  Close-LightResource $script:pollRunspace
+  Close-LightResource $script:actionRunspace
+  $script:pollRunspace = $null
+  $script:actionRunspace = $null
+}
+
+function Start-NextAction {
+  if ($null -ne $script:currentAction -or $script:actionQueue.Count -eq 0) { return }
+  $request = $script:actionQueue[0]
+  $script:actionQueue.RemoveAt(0)
+  if ($null -eq $script:actionRunspace -or $script:actionRunspace.RunspaceStateInfo.State -ne 'Opened') {
+    Close-LightResource $script:actionRunspace
+    $script:actionRunspace = New-LightRunspace 'action'
+  }
+  if ($null -eq $script:actionRunspace) {
+    Write-Log "action failed: $($request.Name) runspace unavailable"
+    return
+  }
+  $script:currentAction = Start-LightPipeline $script:actionRunspace "action $($request.Name)" {
+    param($u, $j)
+    Invoke-RestMethod -Uri $u -Method Post -TimeoutSec 3 -UseBasicParsing `
+      -ContentType 'application/json' -Headers @{ 'x-dsh-status-light-request' = '1' } -Body $j -ErrorAction Stop | Out-Null
+  } @($apiUrl, $request.Json)
 }
 
 function Send-LightAction {
   param([string]$name, [hashtable]$extra)
+  $queue = $script:actionQueue
+  # Coalesce pending opens only. A second click during a slow POST still runs.
+  if ($name -eq 'open' -and $queue.Name -contains 'open') { return }
   $body = @{ action = $name }
   if ($null -ne $extra) { foreach ($k in $extra.Keys) { $body[$k] = $extra[$k] } }
   $json = $body | ConvertTo-Json -Compress
-  $uri = $apiUrl
-  $logTarget = $logPath
-  $label = $name
-  # A fresh pipeline per request: the shared runspace serialises them, so a slow
-  # Host cannot pile them up on the UI thread. Never reference outer-scope
-  # objects from inside it; the pipeline is disposed by Sweep-Pipelines.
-  $ps = [System.Management.Automation.Powershell]::Create()
-  $ps.Runspace = $script:actionRunspace
-  if ($null -eq $ps.Runspace) { try { $ps.Dispose() } catch { } ; return }
-  [void]$ps.AddScript({
-    param($u, $j, $lp, $label)
-    try {
-      Invoke-RestMethod -Uri $u -Method Post -TimeoutSec 3 -UseBasicParsing `
-        -ContentType 'application/json' -Headers @{ 'x-dsh-status-light-request' = '1' } -Body $j | Out-Null
-      Add-Content -LiteralPath $lp -Value ("{0:yyyy-MM-dd HH:mm:ss.fff} action sent: {1}" -f (Get-Date), $label)
-    } catch {
-      Add-Content -LiteralPath $lp -Value ("{0:yyyy-MM-dd HH:mm:ss.fff} action failed: {1} {2}" -f (Get-Date), $label, $_.Exception.Message)
-    }
-  }).AddArgument($uri).AddArgument($json).AddArgument($logTarget).AddArgument($label)
-  try { [void]$ps.BeginInvoke() ; $script:inflight.Add($ps) } catch { try { $ps.Dispose() } catch { } }
+  if ($queue.Count -ge 8) {
+    # Protect the user's one pending open. Everything else is best effort.
+    $dropIndex = 0
+    if ($queue[0].Name -eq 'open') { $dropIndex = 1 }
+    Write-Log "action queue full: dropped $($queue[$dropIndex].Name)"
+    $queue.RemoveAt($dropIndex)
+  }
+  $queue.Add(@{ Name = $name; Json = $json })
+  Start-NextAction
 }
 
 # Bring the DSH main window to the front. The Host publishes the open target but
@@ -918,32 +1037,25 @@ function Focus-DshWindow {
 # ignored. Poll on its own runspace and deliver results through a concurrent
 # queue that the tick drains; the UI thread never performs I/O.
 $script:pollQueue = New-Object System.Collections.Concurrent.ConcurrentQueue[object]
-$script:pollBusy = $false
-$script:pollDeadline = 0
 
 function Submit-Poll {
-  if ($script:pollBusy) { return }
+  if ($null -ne $script:currentPoll) { return }
+  # A timed-out worker owns its old runspace until Sweep-Pipelines retires it.
+  if ($null -eq $script:pollRunspace -or $script:pollRunspace.RunspaceStateInfo.State -ne 'Opened') {
+    Close-LightResource $script:pollRunspace
+    $script:pollRunspace = New-LightRunspace 'poll'
+  }
   if ($null -eq $script:pollRunspace) { return }
-  $script:pollBusy = $true
-  $uri = $apiUrl
-  $queue = $script:pollQueue
-  $ps = [System.Management.Automation.Powershell]::Create()
-  $ps.Runspace = $script:pollRunspace
-  [void]$ps.AddScript({
-    param($u, $q)
-    try {
-      $data = Invoke-RestMethod -Uri $u -TimeoutSec 2 -UseBasicParsing
-      $q.Enqueue($data)
-    } catch {
-      # keep last known state; Host may be restarting or moved to another port
-      $q.Enqueue($null)
-    }
-  }).AddArgument($uri).AddArgument($queue)
-  try { [void]$ps.BeginInvoke() ; $script:inflight.Add($ps) } catch { try { $ps.Dispose() } catch { } ; $script:pollBusy = $false ; return }
-  # Safety net: if the result never arrives (runspace died, request wedged), the
-  # busy flag would otherwise stop polling forever. The tick clears it once the
-  # deadline passes.
-  $script:pollDeadline = $script:sw.ElapsedMilliseconds + 5000
+  $script:pollSequence++
+  $script:currentPoll = Start-LightPipeline $script:pollRunspace "poll #$script:pollSequence" {
+    param($u, $q, $sequence)
+    $data = Invoke-RestMethod -Uri $u -TimeoutSec 2 -UseBasicParsing -ErrorAction Stop
+    $q.Enqueue(@{ Sequence = $sequence; Data = $data })
+  } @($apiUrl, $script:pollQueue, $script:pollSequence)
+  if ($null -ne $script:currentPoll) {
+    $script:currentPoll.Sequence = $script:pollSequence
+    $script:currentPoll.Deadline = $script:sw.ElapsedMilliseconds + 5000
+  }
 }
 
 function Apply-PollResult {
@@ -965,25 +1077,14 @@ function Apply-PollResult {
   }
 }
 
-# Drain everything the poller finished since the last tick. Draining all results
-# (not just the newest) also clears the busy flag for a pipelined request.
 function Receive-PollResults {
-  if (-not $script:pollBusy) { return }
-  $latest = $null
-  $got = $false
   $item = $null
   while ($script:pollQueue.TryDequeue([ref]$item)) {
-    $got = $true
-    $latest = $item
-  }
-  if ($got) {
-    $script:pollBusy = $false
-    Apply-PollResult $latest
-    return
-  }
-  # A wedged request must not stop polling for the rest of the session.
-  if ($script:pollDeadline -gt 0 -and $script:sw.ElapsedMilliseconds -ge $script:pollDeadline) {
-    $script:pollBusy = $false
+    if ($null -eq $script:currentPoll -or $item.Sequence -ne $script:currentPoll.Sequence) {
+      Write-Log "discarded stale poll #$($item.Sequence)"
+      continue
+    }
+    $script:currentPoll.Data = $item.Data
   }
 }
 
@@ -1026,16 +1127,12 @@ $timer.Interval = 16
 $timer.Add_Tick({
   try {
     $now = $script:sw.ElapsedMilliseconds
+    # Reap every tick, including failures and asynchronously stopped polls.
+    Sweep-Pipelines
     if ($now - $script:lastPoll -ge 600) {
       $script:lastPoll = $now
       Submit-Poll
     }
-    Receive-PollResults
-    # Retire pipelines finished since the last tick. This MUST run every tick:
-    # the inflight list roots every pipeline object ever created, so skipping
-    # the sweep would leak them all.
-    Sweep-Pipelines
-
     $dpi = [SlWin32]::WindowDpi($form.Handle)
     if ($dpi -le 0) { $dpi = $script:dims.dpi }
     $sig = "$dpi|$($script:settings.layout)|$($script:settings.enabled)|$($script:settings.size)|$($script:settings.opacity)|$($script:settings.brightness)|$($script:settings.glow)|$($script:settings.position)"
@@ -1243,12 +1340,17 @@ $timer.Add_Tick({
     Write-Log "tick error: $($_.Exception.Message) at $($_.InvocationInfo.ScriptLineNumber)"
   }
 })
-$timer.Start()
-Write-Log 'timer started'
+try {
+  $script:pollRunspace = New-LightRunspace 'poll'
+  $script:actionRunspace = New-LightRunspace 'action'
+  $timer.Start()
+  Write-Log 'timer started'
 
-[System.Windows.Forms.Application]::Run($form) | Out-Null
-Write-Log 'message loop exited'
-$timer.Stop()
+  [System.Windows.Forms.Application]::Run($form) | Out-Null
+  Write-Log 'message loop exited'
+} finally {
+  try { $timer.Stop() } finally { Close-LightPipelines }
+}
 $timer.Dispose()
 if ($null -ne $script:scratch) { $script:scratch.Dispose() }
 if ($null -ne $script:surface) { $script:surface.Dispose() }
@@ -1256,13 +1358,6 @@ if ($null -ne $script:menu) {
   # The ContextMenuStrip owns a Win32 popup window; dispose it before the form.
   try { $script:menu.Dispose() } catch { }
   $script:menu = $null
-}
-foreach ($rs in @($script:pollRunspace, $script:actionRunspace)) {
-  if ($null -ne $rs) {
-    # A queued POST may still be in flight; closing the runspace waits for it, and
-    # a failure here must not prevent the mutex release below.
-    try { $rs.Close(); $rs.Dispose() } catch { }
-  }
 }
 $form.Dispose()
 try { $mutex.ReleaseMutex(); $mutex.Dispose() } catch { }
