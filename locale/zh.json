@@ -6,6 +6,10 @@
   "panel": {
     "layout": "布局",
     "layoutVertical": "纵向",
-    "layoutHorizontal": "横向"
+    "layoutHorizontal": "横向",
+    "previewing": "正在预览",
+    "automatic": "自动跟随",
+    "milliseconds": "毫秒",
+    "errorHoldHint": "设为 0 时，报错会保持到下次任务开始或手动清除。"
   }
 }

@@ -3,9 +3,12 @@
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
-Add-Type -TypeDefinition @'
+Add-Type -ReferencedAssemblies System.Drawing,System.Windows.Forms -TypeDefinition @'
 using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
+using System.Windows.Forms;
 public class SlWin32 {
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
   [StructLayout(LayoutKind.Sequential)] public struct SIZE { public int cx, cy; }
@@ -49,6 +52,119 @@ public class SlWin32 {
   public static readonly IntPtr HWND_NOTOPMOST = new IntPtr(-2);
   public const uint SWP_NOMOVE = 0x0002, SWP_NOSIZE = 0x0001, SWP_FRAMECHANGED = 0x0020, SWP_SHOWWINDOW = 0x0040, SWP_NOACTIVATE = 0x0010;
   public const int WS_EX_LAYERED = 0x80000, WS_EX_TOOLWINDOW = 0x80, WS_EX_TRANSPARENT = 0x20, GWL_EXSTYLE = -20;
+}
+
+public sealed class SlLightMenu : ContextMenuStrip {
+  readonly int dpi;
+  readonly FlatRenderer flat;
+  int Px(int value) { return (value * dpi + 48) / 96; }
+
+  // ToolStripDropDownMenu restores DefaultPadding when it measures its items.
+  protected override Padding DefaultPadding {
+    get { return new Padding(Px(4), Px(6), Px(4), Px(6)); }
+  }
+
+  public SlLightMenu(int windowDpi) {
+    dpi = windowDpi > 0 ? windowDpi : 96;
+    ShowImageMargin = ShowCheckMargin = DropShadowEnabled = false;
+    AutoSize = false;
+    Padding = DefaultPadding;
+    BackColor = Color.White;
+    ForeColor = Color.FromArgb(47, 51, 58);
+    // Use the system menu face at 9pt on the light's monitor.
+    Font font = new Font(Font.Name, 12f * dpi / 96f, GraphicsUnit.Pixel);
+    Font = font;
+    flat = new FlatRenderer(Px(12));
+    Renderer = flat;
+    Disposed += delegate {
+      if (Region != null) Region.Dispose();
+      flat.Dispose();
+      font.Dispose();
+    };
+  }
+
+  public void FitItems() {
+    int width = Px(112), row = Px(30), height = Padding.Vertical;
+    foreach (ToolStripItem item in Items) {
+      if (item is ToolStripSeparator) continue;
+      Size text = TextRenderer.MeasureText(item.Text, Font);
+      width = Math.Max(width, text.Width + 2 * Px(12));
+      row = Math.Max(row, text.Height + Px(6));
+    }
+    SuspendLayout();
+    foreach (ToolStripItem item in Items) {
+      item.AutoSize = false;
+      item.Size = new Size(width, item is ToolStripSeparator ? Px(9) : row);
+      height += item.Height;
+    }
+    ClientSize = new Size(width, height);
+    ResumeLayout(true);
+    flat.SetCorners(this, Px(8));
+  }
+
+  sealed class FlatRenderer : ToolStripRenderer, IDisposable {
+    readonly int inset;
+    readonly SolidBrush card = new SolidBrush(Color.White);
+    readonly SolidBrush hover = new SolidBrush(Color.FromArgb(237, 239, 243));
+    readonly Pen line = new Pen(Color.FromArgb(227, 230, 235));
+    readonly Pen border = new Pen(Color.FromArgb(216, 220, 227));
+    readonly GraphicsPath outline = new GraphicsPath();
+
+    public FlatRenderer(int textInset) { inset = textInset; }
+
+    public void SetCorners(ContextMenuStrip menu, int radius) {
+      int d = radius * 2, x = menu.Width - d, y = menu.Height - d;
+      outline.Reset();
+      outline.AddArc(0, 0, d, d, 180, 90);
+      outline.AddArc(x, 0, d, d, 270, 90);
+      outline.AddArc(x, y, d, d, 0, 90);
+      outline.AddArc(0, y, d, d, 90, 90);
+      outline.CloseFigure();
+      // WinForms disposes replaced regions. The menu releases the last one.
+      menu.Region = new Region(outline);
+      // Keep the right and bottom strokes inside the last pixel.
+      using (Matrix scale = new Matrix()) {
+        scale.Scale(1f - 1f / menu.Width, 1f - 1f / menu.Height);
+        outline.Transform(scale);
+      }
+    }
+
+    protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e) {
+      e.Graphics.FillRectangle(card, e.ToolStrip.ClientRectangle);
+    }
+
+    protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e) {
+      int pad = e.ToolStrip.Padding.Left;
+      e.Graphics.FillRectangle(e.Item.Selected || e.Item.Pressed ? hover : card,
+        pad, 0, e.Item.Width - 2 * pad, e.Item.Height);
+    }
+
+    protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e) {
+      Rectangle bounds = new Rectangle(inset, 0, e.Item.Width - 2 * inset, e.Item.Height);
+      TextRenderer.DrawText(e.Graphics, e.Text, e.TextFont, bounds, e.ToolStrip.ForeColor,
+        TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+    }
+
+    protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e) {
+      int y = e.Item.Height / 2, x = inset - e.Item.Bounds.Left;
+      e.Graphics.DrawLine(line, x, y, x + e.ToolStrip.Width - 2 * inset - 1, y);
+    }
+
+    protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e) {
+      SmoothingMode previous = e.Graphics.SmoothingMode;
+      e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+      e.Graphics.DrawPath(border, outline);
+      e.Graphics.SmoothingMode = previous;
+    }
+
+    public void Dispose() {
+      card.Dispose();
+      hover.Dispose();
+      line.Dispose();
+      border.Dispose();
+      outline.Dispose();
+    }
+  }
 }
 '@
 
@@ -291,7 +407,12 @@ $script:lampOn = @(
   [System.Drawing.Color]::FromArgb(245, 193, 30),
   [System.Drawing.Color]::FromArgb(76, 190, 111)
 )
-$script:brightnessScale = @{ low = 0.85; medium = 1.0; high = 1.15 }
+# Brightness presets. "high" cannot be a >1 multiplier: the interpolation below
+# clamps at 1.0, so 1.15 produced exactly the same pixels as "medium" at full
+# brightness and the option silently did nothing. Instead low dims toward the
+# unlit colour while high lifts a lit lamp toward white, which is visible.
+$script:brightnessScale = @{ low = 0.85; medium = 1.0; high = 1.0 }
+$script:brightnessLift = @{ low = 0.0; medium = 0.0; high = 0.18 }
 
 function Get-Dims {
   param([string]$size, [string]$layout = 'vertical', [int]$dpi = 96)
@@ -377,8 +498,11 @@ function Render-Pixels {
   }
   $bmp = $script:scratch
   $m = $geo.margin
-  $scale = $script:brightnessScale[[string]$script:settings.brightness]
+  $level = [string]$script:settings.brightness
+  $scale = $script:brightnessScale[$level]
   if ($null -eq $scale) { $scale = 1.0 }
+  $lift = $script:brightnessLift[$level]
+  if ($null -eq $lift) { $lift = 0.0 }
 
   $g = [System.Drawing.Graphics]::FromImage($bmp)
   $path = $brush = $null
@@ -396,10 +520,21 @@ function Render-Pixels {
       $fromColor = $script:lampOff[$i]
       $toColor = $script:lampOn[$i]
       $b = [Math]::Min(1.0, [Math]::Max(0.0, [double]$script:lit[$i] * $scale))
+      # Blend off->on by the lamp level, then let "high" lift a lit lamp toward
+      # white so the preset is visibly brighter instead of a no-op clamp.
+      $r = $fromColor.R + ($toColor.R - $fromColor.R) * $b
+      $gr = $fromColor.G + ($toColor.G - $fromColor.G) * $b
+      $bl = $fromColor.B + ($toColor.B - $fromColor.B) * $b
+      if ($lift -gt 0.0 -and $b -gt 0.0) {
+        $k = $lift * $b
+        $r = $r + (255.0 - $r) * $k
+        $gr = $gr + (255.0 - $gr) * $k
+        $bl = $bl + (255.0 - $bl) * $k
+      }
       $brush.Color = [System.Drawing.Color]::FromArgb(
-        [int]($fromColor.R + ($toColor.R - $fromColor.R) * $b),
-        [int]($fromColor.G + ($toColor.G - $fromColor.G) * $b),
-        [int]($fromColor.B + ($toColor.B - $fromColor.B) * $b))
+        [int][Math]::Min(255, [Math]::Max(0, $r)),
+        [int][Math]::Min(255, [Math]::Max(0, $gr)),
+        [int][Math]::Min(255, [Math]::Max(0, $bl)))
       $x = $m + $dims.padX + $i * $dims.stepX
       $y = $m + $dims.padY + $i * $dims.stepY
       $g.FillEllipse($brush, $x, $y, $d, $d)
@@ -550,10 +685,7 @@ function Show-LightMenu {
     $script:menu.Dispose()
     $script:menu = $null
   }
-  $menu = New-Object System.Windows.Forms.ContextMenuStrip
-  $menu.ShowImageMargin = $false
-  $menu.ShowCheckMargin = $false
-  $menu.RenderMode = [System.Windows.Forms.ToolStripRenderMode]::System
+  $menu = [SlLightMenu]::new($script:dims.dpi)
 
   $itemHide = New-Object System.Windows.Forms.ToolStripMenuItem -ArgumentList '关闭悬浮窗'
   $itemHide.Add_Click({ try { Hide-Light } catch { Write-Log "menu hide error: $($_.Exception.Message)" } })
@@ -572,6 +704,7 @@ function Show-LightMenu {
     $itemPin.Add_Click({ try { Set-Pinned $true } catch { Write-Log "menu pin error: $($_.Exception.Message)" } })
   }
   [void]$menu.Items.Add($itemPin)
+  $menu.FitItems()
 
   # The light window itself is WS_EX_TOPMOST, so a normally-created drop-down
   # would be painted *under* the housing and its items would never receive the

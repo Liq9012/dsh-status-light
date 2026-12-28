@@ -6,6 +6,10 @@
   "panel": {
     "layout": "Layout",
     "layoutVertical": "Vertical",
-    "layoutHorizontal": "Horizontal"
+    "layoutHorizontal": "Horizontal",
+    "previewing": "Previewing",
+    "automatic": "Auto",
+    "milliseconds": "ms",
+    "errorHoldHint": "Set to 0 to keep the error light on until the next task or until cleared manually."
   }
 }

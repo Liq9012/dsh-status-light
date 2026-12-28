@@ -12,7 +12,6 @@ window.__ModuleLoader__.load({
     const SIZES = ['small', 'medium', 'large']
     const LAYOUTS = ['vertical', 'horizontal']
     const BRIGHTNESS = ['low', 'medium', 'high']
-    const GLOW_LEVELS = ['off', 'low', 'high']
     // 10% per step: the dropdown keeps the body visible at every choice while
     // still letting the user dim it right down.
     const OPACITY_STEPS = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
@@ -24,11 +23,13 @@ window.__ModuleLoader__.load({
 
     const ZH = {
       'panel.title': '运行状态灯',
-      'panel.subtitle': 'Windows 桌面显示一个置顶的红绿灯窗口，状态自动跟随会话运行、完成、等待确认与报错切换。',
+      'panel.subtitle': '桌面红绿灯始终置顶，自动跟随当前会话的运行状态。',
       'panel.sectionDisplay': '显示设置',
       'panel.sectionTiming': '灯效参数',
       'panel.sectionLegend': '灯效说明',
-      'panel.legendHint': '点击任一灯效即可在桌面红绿灯上模拟显示。',
+      'panel.legendHint': '点击下方状态，在桌面红绿灯上预览灯效。',
+      'panel.previewing': '正在预览',
+      'panel.automatic': '自动跟随',
       'panel.legendSimulate': '在桌面窗口模拟此灯效',
       'panel.legendRestore': '恢复自动',
       'panel.legendRestoreHint': '恢复自动状态，跟随真实运行状态',
@@ -45,8 +46,9 @@ window.__ModuleLoader__.load({
       'brightness.low': '低',
       'brightness.medium': '中',
       'brightness.high': '高',
-      'panel.chaseMs': '跑马灯周期（毫秒）',
-      'panel.blinkMs': '闪烁间隔（毫秒）',
+      'panel.chaseMs': '跑马灯周期',
+      'panel.blinkMs': '闪烁间隔',
+      'panel.milliseconds': '毫秒',
       'panel.breathMs': '呼吸周期',
       'breath.2000': '快（2 秒）',
       'breath.3000': '标准（3 秒）',
@@ -54,7 +56,8 @@ window.__ModuleLoader__.load({
       'panel.doneHoldMs': '「完成」保持时长',
       'panel.doneHoldFocus': '直到 DSH 窗口重新聚焦',
       'panel.doneHoldNever': '立即结束',
-      'panel.errorHoldMs': '「报错」保持时长（毫秒，0 = 持续到下次任务或手动清除）',
+      'panel.errorHoldMs': '「报错」保持时长',
+      'panel.errorHoldHint': '设为 0 时，报错会保持到下次任务开始或手动清除。',
       'panel.loadFailed': '无法连接状态服务，请重试。',
       'panel.saveFailed': '操作失败，请重试。',
       'panel.retry': '重试',
@@ -75,11 +78,13 @@ window.__ModuleLoader__.load({
 
     const EN = {
       'panel.title': 'Agent status light',
-      'panel.subtitle': 'Shows an always-on-top traffic-light window on the Windows desktop; the state follows session running, done, waiting-for-confirmation and error automatically.',
+      'panel.subtitle': 'The desktop light stays on top and follows the current session automatically.',
       'panel.sectionDisplay': 'Display',
       'panel.sectionTiming': 'Light timing',
       'panel.sectionLegend': 'Light effects',
-      'panel.legendHint': 'Click any effect to simulate it on the desktop traffic light.',
+      'panel.legendHint': 'Select a state to preview its effect on the desktop light.',
+      'panel.previewing': 'Previewing',
+      'panel.automatic': 'Auto',
       'panel.legendSimulate': 'Simulate this effect on the desktop window',
       'panel.legendRestore': 'Resume auto',
       'panel.legendRestoreHint': 'Return to the real run state',
@@ -96,16 +101,18 @@ window.__ModuleLoader__.load({
       'brightness.low': 'Low',
       'brightness.medium': 'Medium',
       'brightness.high': 'High',
-      'panel.chaseMs': 'Chase cycle (ms)',
-      'panel.blinkMs': 'Blink interval (ms)',
+      'panel.chaseMs': 'Chase cycle',
+      'panel.blinkMs': 'Blink interval',
+      'panel.milliseconds': 'ms',
       'panel.breathMs': 'Breathing cycle',
       'breath.2000': 'Fast (2s)',
       'breath.3000': 'Standard (3s)',
       'breath.5000': 'Slow (5s)',
       'panel.doneHoldMs': 'Done light holds',
-      'panel.doneHoldFocus': 'Until the DSH window regains focus',
+      'panel.doneHoldFocus': 'Until DSH regains focus',
       'panel.doneHoldNever': 'Clear immediately',
-      'panel.errorHoldMs': 'Error hold (ms, 0 = until next task or manual clear)',
+      'panel.errorHoldMs': 'Error hold duration',
+      'panel.errorHoldHint': 'Set to 0 to keep the error light on until the next task or until cleared manually.',
       'panel.loadFailed': "Couldn't reach the state service. Try again.",
       'panel.saveFailed': 'The operation failed. Try again.',
       'panel.retry': 'Retry',
@@ -124,125 +131,176 @@ window.__ModuleLoader__.load({
       'size.large': 'Large',
     }
 
-    // Artwork-only lamp colors (not theme tokens). Everything else uses --dsw-alias-*.
     const CSS = `
-.dshsl-root{--dshsl-green:#3a9d5d;--dshsl-yellow:#e0a046;--dshsl-red:#e05555;--dshsl-off:rgba(127,127,127,.22);--dshsl-chase:400ms;--dshsl-blink:500ms;--dshsl-fs:var(--dsh-content-font-size,14px);--dshsl-glow:6px}
-body[data-ds-dark-theme] .dshsl-root{--dshsl-green:#57c37d;--dshsl-yellow:#f0b45c;--dshsl-red:#f07070}
+.dshsl-page {
+  --sl-text:var(--dsw-alias-label-primary,CanvasText);
+  --sl-muted:var(--dsw-alias-label-secondary,GrayText);
+  --sl-card:var(--dsw-alias-bg-layer-1,Canvas);
+  --sl-base:var(--dsw-alias-bg-base,Canvas);
+  --sl-line:var(--dsw-alias-border-l1,ButtonBorder);
+  --sl-border:var(--dsw-alias-border-l2,ButtonBorder);
+  --sl-accent:var(--dsw-alias-brand-primary,var(--dsw-alias-link,Highlight));
+  --sl-hover:var(--dsw-alias-interactive-bg-hover,var(--dsw-alias-bg-layer-2,ButtonFace));
+  --sl-selected:color-mix(in srgb,var(--sl-accent) 11%,var(--sl-card));
+  --sl-red:var(--dsw-alias-state-error-primary,CanvasText);
+  --sl-yellow:var(--dsw-alias-state-warning-primary,Mark);
+  --sl-green:var(--dsw-alias-state-success-primary,CanvasText);
+  --sl-fs:var(--dsh-content-font-size,14px);
+  --sl-control:max(36px,2.6em);
+  container:dshsl / inline-size;
+  box-sizing:border-box;width:100%;height:100%;min-height:0;overflow:auto;
+  color:var(--sl-text);font-size:var(--sl-fs);line-height:1.5;
+}
+body[data-ds-dark-theme] .dshsl-page{color-scheme:dark}
+.dshsl-page *,.dshsl-page *::before,.dshsl-page *::after{box-sizing:border-box}
+.dshsl-content{
+  --sl-inset:clamp(12px,2.5cqi,32px);
+  display:grid;grid-template-columns:minmax(0,1fr);gap:16px;overflow-wrap:anywhere;
+  max-width:calc(960px + 2 * var(--sl-inset));margin-inline:auto;padding:var(--sl-inset);
+}
+.dshsl-title,.dshsl-card-title,.dshsl-state-name{margin:0;line-height:1.4;font-weight:600}
+.dshsl-title{font-size:calc(var(--sl-fs) + 7px)}
+.dshsl-subtitle,.dshsl-hint,.dshsl-legend-text,.dshsl-range,.dshsl-unit,.dshsl-status{
+  margin:0;color:var(--sl-muted);font-size:calc(var(--sl-fs) - 1px);
+}
+.dshsl-subtitle{margin-top:4px}
+.dshsl-banner{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 12px;border:1px solid currentColor;border-radius:8px;background:var(--sl-card);color:var(--sl-red)}
+.dshsl-banner-ok{color:var(--sl-green)}
+.dshsl-banner-close{border:0;background:transparent;color:inherit;cursor:pointer;font:inherit}
 
-/* ---- traffic light ---- */
-.dshsl-light{display:inline-flex;align-items:center;gap:8px}
-.dshsl-housing{box-sizing:border-box;display:flex;flex-direction:column;align-items:center;width:var(--dshsl-short);border-radius:999px;background:#2b2f36;border:1px solid #4a505a;box-shadow:var(--dsw-shadow-lv2,0 6px 18px rgba(0,0,0,.24))}
-.dshsl-horizontal .dshsl-housing{flex-direction:row;width:auto;height:var(--dshsl-short)}
-.dshsl-lamp{display:block;border-radius:50%;background:var(--dshsl-off);box-shadow:inset 0 0 3px rgba(0,0,0,.35)}
-.dshsl-size-small .dshsl-housing{--dshsl-short:26px;padding:6px;gap:3px}
-.dshsl-size-small .dshsl-lamp{width:12px;height:12px}
-.dshsl-size-medium .dshsl-housing{--dshsl-short:34px;padding:7px;gap:4px}
-.dshsl-size-medium .dshsl-lamp{width:17px;height:17px}
-.dshsl-size-large .dshsl-housing{--dshsl-short:46px;padding:10px;gap:5px}
-.dshsl-size-large .dshsl-lamp{width:24px;height:24px}
-.dshsl-lamp-green{background:var(--dshsl-off)}
-.dshsl-lamp-yellow{background:var(--dshsl-off)}
-.dshsl-lamp-red{background:var(--dshsl-off)}
-
-/* idle: all three breathe together (3s cycle, matching window.ps1's idle ramp) */
-.dshsl-mode-idle .dshsl-lamp{animation:dshsl-breathe var(--dshsl-breath,3s) ease-in-out infinite}
-.dshsl-mode-idle .dshsl-lamp-green,.dshsl-mode-running .dshsl-lamp-green{background:var(--dshsl-green);box-shadow:0 0 var(--dshsl-glow) var(--dshsl-green)}
-.dshsl-mode-idle .dshsl-lamp-yellow,.dshsl-mode-running .dshsl-lamp-yellow{background:var(--dshsl-yellow);box-shadow:0 0 var(--dshsl-glow) var(--dshsl-yellow)}
-.dshsl-mode-idle .dshsl-lamp-red,.dshsl-mode-running .dshsl-lamp-red{background:var(--dshsl-red);box-shadow:0 0 var(--dshsl-glow) var(--dshsl-red)}
-@keyframes dshsl-breathe{0%,100%{opacity:.2;filter:brightness(.55)}50%{opacity:1;filter:brightness(1.12)}}
-
-/* Approximate the desktop cosine with peaks at 0, 1/3 and 2/3 of chaseMs. */
-.dshsl-mode-running .dshsl-lamp{animation:dshsl-chase var(--dshsl-chase) cubic-bezier(.37,0,.63,1) infinite}
-.dshsl-mode-running .dshsl-lamp-yellow{animation-delay:calc(var(--dshsl-chase) * -2 / 3)}
-.dshsl-mode-running .dshsl-lamp-green{animation-delay:calc(var(--dshsl-chase) / -3)}
-@keyframes dshsl-chase{0%,100%{opacity:1}50%{opacity:0}}
-
-/* blink effects: one animation cycle = on + off, i.e. 2 x blinkMs, which is
-   exactly the desktop window's period. */
-.dshsl-mode-done .dshsl-lamp-green{animation:dshsl-blink-g calc(var(--dshsl-blink) * 2) steps(1,end) infinite}
-.dshsl-mode-error .dshsl-lamp-red{animation:dshsl-blink-r calc(var(--dshsl-blink) * 2) steps(1,end) infinite}
-@keyframes dshsl-blink-g{0%,49%{background:var(--dshsl-green);box-shadow:0 0 var(--dshsl-glow) var(--dshsl-green)}50%,100%{background:var(--dshsl-off);box-shadow:none}}
-@keyframes dshsl-blink-r{0%,49%{background:var(--dshsl-red);box-shadow:0 0 var(--dshsl-glow) var(--dshsl-red)}50%,100%{background:var(--dshsl-off);box-shadow:none}}
-
-/* waiting: yellow blink, same cadence as done/error (one cycle = 2 x blinkMs) */
-.dshsl-mode-waiting .dshsl-lamp-yellow{animation:dshsl-blink-y calc(var(--dshsl-blink) * 2) steps(1,end) infinite}
-@keyframes dshsl-blink-y{0%,49%{background:var(--dshsl-yellow);box-shadow:0 0 var(--dshsl-glow) var(--dshsl-yellow)}50%,100%{background:var(--dshsl-off);box-shadow:none}}
-
-@media (prefers-reduced-motion: reduce){
-  .dshsl-mode-idle .dshsl-lamp{animation:none;opacity:1;filter:none}
-  .dshsl-mode-running .dshsl-lamp{animation:none}
-  .dshsl-mode-done .dshsl-lamp-green,.dshsl-mode-error .dshsl-lamp-red,.dshsl-mode-waiting .dshsl-lamp-yellow{animation:none;background:var(--dshsl-yellow)}
-  .dshsl-mode-done .dshsl-lamp-green{background:var(--dshsl-green)}
-  .dshsl-mode-error .dshsl-lamp-red{background:var(--dshsl-red)}
+.dshsl-card{--sl-pad:clamp(14px,2.5cqi,22px);border:1px solid var(--sl-line);border-radius:12px;background:var(--sl-card)}
+.dshsl-card-head{display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px;padding:12px var(--sl-pad);border-bottom:1px solid var(--sl-line)}
+.dshsl-card-title{font-size:calc(var(--sl-fs) + 1px);margin-inline-end:auto}
+.dshsl-grid,.dshsl-effects{display:grid;gap:14px 22px;padding:16px var(--sl-pad) 18px}
+.dshsl-grid{grid-template-columns:repeat(2,minmax(0,1fr));align-items:end}
+.dshsl-field{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;min-width:0}
+.dshsl-wide{grid-column:1 / -1}
+.dshsl-label{display:flex;align-items:baseline;flex-wrap:wrap;justify-content:space-between;gap:2px 8px;font-weight:500}
+.dshsl-range{font-size:calc(var(--sl-fs) - 2px);font-weight:400}
+.dshsl-page :is(button,select,input){font:inherit;color:inherit;margin:0}
+.dshsl-page :is(button,select){cursor:pointer}
+.dshsl-seg,.dshsl-select,.dshsl-number,.dshsl-legend-reset{
+  display:flex;align-items:center;width:100%;min-width:0;height:var(--sl-control);
+  border:1px solid var(--sl-border);border-radius:8px;background:var(--sl-base);font-variant-numeric:tabular-nums;
+}
+.dshsl-select{display:block;padding:0 10px;text-overflow:ellipsis}
+.dshsl-select option{color:var(--sl-text);background:var(--sl-card)}
+.dshsl-input{min-width:0;flex:1;height:100%;padding:0 10px;background:transparent;border:0;appearance:textfield;outline:none}
+.dshsl-input::-webkit-inner-spin-button,.dshsl-input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
+.dshsl-unit{padding-inline-end:12px;white-space:nowrap}
+.dshsl-seg{padding:3px;gap:3px}
+.dshsl-seg-btn{flex:1;min-width:0;height:100%;padding:0 4px;background:transparent;border:1px solid transparent;border-radius:5px}
+.dshsl-seg-btn:hover,.dshsl-legend-item:hover,.dshsl-legend-reset:hover{background:var(--sl-hover)}
+.dshsl-seg-btn[aria-pressed=true],.dshsl-legend-item[aria-pressed=true]{
+  background:var(--sl-selected);border-color:var(--sl-accent);
+}
+.dshsl-seg-btn[aria-pressed=true]{font-weight:600}
+.dshsl-select:hover,.dshsl-number:hover,.dshsl-legend-item:hover,.dshsl-legend-reset:hover{border-color:var(--sl-accent)}
+.dshsl-page :is(button,select):focus-visible,.dshsl-number:focus-within{
+  outline:2px solid var(--dsw-focus-ring-color,var(--sl-accent));outline-offset:1px;
 }
 
-/* ---- settings page ---- */
-.dshsl-page{box-sizing:border-box;display:flex;flex-direction:column;gap:18px;width:100%;height:100%;min-height:0;overflow:auto;padding:clamp(16px,2.4vw,32px) clamp(16px,3vw,40px);color:var(--dsw-alias-label-primary,#1f1f1f);font-size:var(--dshsl-fs);line-height:1.55}
-.dshsl-page *,.dshsl-page *::before,.dshsl-page *::after{box-sizing:border-box}
-.dshsl-head{display:flex;flex-direction:column;gap:3px}
-.dshsl-title{margin:0;font-size:calc(var(--dshsl-fs) + 6px);font-weight:600;line-height:1.3}
-.dshsl-subtitle{margin:0;color:var(--dsw-alias-label-secondary,#666);font-size:calc(var(--dshsl-fs) - 1px)}
-.dshsl-banner{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 12px;border:1px solid var(--dsw-alias-state-error-primary,#e05555);border-radius:8px;background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-state-error-primary,#e05555);font-size:calc(var(--dshsl-fs) - 1px)}
-.dshsl-banner-ok{border-color:var(--dsw-alias-state-success-primary,#3a9d5d);color:var(--dsw-alias-state-success-primary,#3a9d5d)}
-.dshsl-banner-close{border:0;background:transparent;color:inherit;cursor:pointer;font-family:inherit;font-size:inherit}
-.dshsl-card{border:1px solid var(--dsw-alias-border-l1,#e3e3e3);border-radius:10px;background:var(--dsw-alias-bg-layer-1,#fff);padding:16px 18px;display:flex;flex-direction:column;gap:14px}
-.dshsl-card-title{margin:0;font-size:var(--dshsl-fs);font-weight:600}
-.dshsl-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 20px}
-@media (max-width:640px){.dshsl-grid{grid-template-columns:1fr}}
-.dshsl-field{display:flex;flex-direction:column;gap:4px;min-width:0}
-.dshsl-label{font-size:calc(var(--dshsl-fs) - 2px);color:var(--dsw-alias-label-secondary,#666)}
-.dshsl-input,.dshsl-select{box-sizing:border-box;width:100%;min-width:0;padding:6px 9px;border:1px solid var(--dsw-alias-border-l2,#c9c9c9);border-radius:7px;background:var(--dsw-alias-bg-base,#fff);color:var(--dsw-alias-label-primary,#1f1f1f);font-family:inherit;font-size:calc(var(--dshsl-fs) - 1px);line-height:1.45;outline:none}
-.dshsl-input:focus,.dshsl-select:focus{border-color:var(--dsw-alias-brand-primary,#247bbf);box-shadow:0 0 0 2px rgba(36,123,191,.15)}
-.dshsl-input::placeholder{color:var(--dsw-alias-label-secondary,#aaa)}
-.dshsl-hint{margin:2px 0 0;font-size:calc(var(--dshsl-fs) - 3px);color:var(--dsw-alias-label-secondary,#888)}
-.dshsl-seg{display:inline-flex;width:max-content;border:1px solid var(--dsw-alias-border-l2,#c9c9c9);border-radius:7px;overflow:hidden}
-.dshsl-seg-btn{padding:5px 14px;border:0;border-left:1px solid var(--dsw-alias-border-l2,#c9c9c9);background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-secondary,#666);font-family:inherit;font-size:calc(var(--dshsl-fs) - 1px);line-height:1.45;cursor:pointer}
-.dshsl-seg-btn:first-child{border-left:0}
-.dshsl-seg-btn:hover{background:var(--dsw-alias-bg-layer-2,#f2f2f2)}
-.dshsl-seg-btn:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#247bbf);outline-offset:-2px}
-.dshsl-seg-on{background:var(--dsw-alias-brand-primary,#247bbf);color:#fff}
-.dshsl-legend{display:flex;flex-wrap:wrap;gap:8px;margin:0;padding:0;list-style:none}
-.dshsl-legend li{display:flex}
-.dshsl-legend-item{display:inline-flex;align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--dsw-alias-border-l1,#e3e3e3);border-radius:8px;background:var(--dsw-alias-bg-base,#fafafa);color:inherit;font-family:inherit;font-size:calc(var(--dshsl-fs) - 1px);line-height:1.4;cursor:pointer;transition:border-color .12s ease,background-color .12s ease}
-.dshsl-legend-item:hover{border-color:var(--dsw-alias-brand-primary,#247bbf);background:var(--dsw-alias-bg-layer-2,#f2f2f2)}
-.dshsl-legend-item:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#247bbf);outline-offset:1px}
-.dshsl-legend-on{border-color:var(--dsw-alias-brand-primary,#247bbf);box-shadow:0 0 0 1px var(--dsw-alias-brand-primary,#247bbf) inset}
-.dshsl-noglow .dshsl-lamp{box-shadow:none!important}
-.dshsl-legend-reset{align-self:center;color:var(--dsw-alias-label-secondary,#666)}
-.dshsl-legend-reset.dshsl-legend-on{color:var(--dsw-alias-brand-primary,#247bbf)}
-.dshsl-legend-text{color:var(--dsw-alias-label-secondary,#666)}
+/* The mode and reset action stay together even when the header wraps. */
+.dshsl-preview{display:flex;align-items:center;flex-wrap:wrap;gap:8px 14px}
+.dshsl-status{display:flex;gap:2px 8px;flex-wrap:wrap;align-items:baseline}
+.dshsl-status strong{color:var(--sl-text);font-weight:600}
+.dshsl-legend-reset{width:auto;justify-content:center;padding:0 12px}
+.dshsl-effects{grid-template-columns:minmax(0,1fr);gap:12px}
+.dshsl-legend{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin:0;padding:0;list-style:none}
+.dshsl-legend-item{
+  display:flex;flex-direction:column;align-items:center;gap:10px;width:100%;height:100%;
+  padding:14px 6px;border:1px solid var(--sl-line);border-radius:9px;background:var(--sl-base);text-align:center;
+}
+.dshsl-legend-item[aria-pressed=true]{outline:1px solid var(--sl-accent);outline-offset:-2px}
+.dshsl-legend-copy{display:grid;gap:3px}
+.dshsl-legend-text{font-size:calc(var(--sl-fs) - 2px)}
+
+/* Fixed vertical thumbnails. Only the selected effect animates. */
+.dshsl-housing{
+  display:grid;flex:none;gap:3px;padding:5px;border-radius:999px;
+  background:var(--sl-text);border:1px solid var(--sl-border);
+}
+body[data-ds-dark-theme] .dshsl-housing{background:var(--sl-base)}
+.dshsl-lamp{width:11px;height:11px;border-radius:50%;background:var(--sl-lamp);opacity:.22}
+.dshsl-lamp-red{--sl-lamp:var(--sl-red)}
+.dshsl-lamp-yellow{--sl-lamp:var(--sl-yellow)}
+.dshsl-lamp-green{--sl-lamp:var(--sl-green)}
+.dshsl-mode-idle .dshsl-lamp{opacity:.8}
+.dshsl-mode-running .dshsl-lamp-red,.dshsl-mode-done .dshsl-lamp-green,
+.dshsl-mode-waiting .dshsl-lamp-yellow,.dshsl-mode-error .dshsl-lamp-red{opacity:1}
+.dshsl-mode-running .dshsl-lamp-yellow{opacity:.62}
+.dshsl-mode-running .dshsl-lamp-green{opacity:.36}
+@media (prefers-reduced-motion:no-preference){
+  .dshsl-legend-item[aria-pressed=true] .dshsl-mode-idle .dshsl-lamp{animation:dshsl-pulse var(--sl-breath) ease-in-out infinite}
+  .dshsl-legend-item[aria-pressed=true] .dshsl-mode-running .dshsl-lamp{animation:dshsl-pulse var(--sl-chase) ease-in-out infinite}
+  .dshsl-legend-item[aria-pressed=true] .dshsl-mode-running .dshsl-lamp-yellow{animation-delay:calc(var(--sl-chase) * -2 / 3)}
+  .dshsl-legend-item[aria-pressed=true] .dshsl-mode-running .dshsl-lamp-green{animation-delay:calc(var(--sl-chase) / -3)}
+  .dshsl-legend-item[aria-pressed=true] :is(.dshsl-mode-done .dshsl-lamp-green,.dshsl-mode-waiting .dshsl-lamp-yellow,.dshsl-mode-error .dshsl-lamp-red){
+    animation:dshsl-pulse calc(var(--sl-blink) * 2) steps(1,end) infinite;
+  }
+}
+@keyframes dshsl-pulse{0%,100%{opacity:1}50%{opacity:.22}}
+/* Align the captions even when a translated state name wraps. */
+@supports (grid-template-rows:subgrid){
+  @container dshsl (width > 800px){
+    .dshsl-legend li,.dshsl-legend-item{display:grid;grid-row:span 3;grid-template-rows:subgrid}
+    .dshsl-legend-item{justify-items:center;align-items:start;row-gap:4px}
+    .dshsl-housing{margin-bottom:6px}
+    .dshsl-legend-copy{display:contents}
+  }
+}
+@container dshsl (max-width:800px){
+  .dshsl-legend{grid-template-columns:minmax(0,1fr);gap:6px}
+  .dshsl-legend-item{flex-direction:row;text-align:start;padding:7px 12px;gap:14px}
+  .dshsl-legend-copy{flex:1;grid-template-columns:repeat(2,minmax(0,1fr));align-items:center;gap:4px 12px}
+}
+@container dshsl (max-width:570px){
+  .dshsl-grid,.dshsl-legend-copy{grid-template-columns:minmax(0,1fr)}
+  .dshsl-content{gap:12px}
+  .dshsl-preview{width:100%;justify-content:space-between}
+}
+@container dshsl (max-width:320px){
+  .dshsl-page .dshsl-seg-btn{padding:0 1px;font-size:calc(var(--sl-fs) - 1px)}
+}
 `
 
-    function TrafficLight(props) {
-      const state = STATES.indexOf(props.state) >= 0 ? props.state : 'idle'
-      const settings = props.settings || {}
-      const size = SIZES.indexOf(settings.size) >= 0 ? settings.size : 'medium'
-      const style = {
-        '--dshsl-chase': (Number(settings.chaseMs) || 400) + 'ms',
-        '--dshsl-blink': (Number(settings.blinkMs) || 500) + 'ms',
-        '--dshsl-breath': (Number(settings.breathMs) || 3000) + 'ms',
-        '--dshsl-glow':
-          ({ off: '0px', low: '4px' }[settings.glow] || '6px'),
-      }
+    function TrafficLight({ state, settings }) {
       return h(
-        'div',
+        'span',
         {
-          className:
-            'dshsl-root dshsl-light dshsl-size-' + size + ' dshsl-mode-' + state +
-            (settings.layout === 'horizontal' ? ' dshsl-horizontal' : '') +
-            (settings.glow === 'off' ? ' dshsl-noglow' : ''),
-          style,
-          role: 'img',
-          'aria-label': props.label || state,
+          className: 'dshsl-housing dshsl-mode-' + state,
+          'aria-hidden': true,
+          style: {
+            '--sl-chase': settings.chaseMs + 'ms',
+            '--sl-blink': settings.blinkMs + 'ms',
+            '--sl-breath': settings.breathMs + 'ms',
+          },
         },
-        h(
-          'div',
-          { className: 'dshsl-housing', 'aria-hidden': true },
-          h('span', { className: 'dshsl-lamp dshsl-lamp-red' }),
-          h('span', { className: 'dshsl-lamp dshsl-lamp-yellow' }),
-          h('span', { className: 'dshsl-lamp dshsl-lamp-green' }),
-        ),
-        props.children || null,
+        h('span', { className: 'dshsl-lamp dshsl-lamp-red' }),
+        h('span', { className: 'dshsl-lamp dshsl-lamp-yellow' }),
+        h('span', { className: 'dshsl-lamp dshsl-lamp-green' }),
+      )
+    }
+
+    // Keep partial edits visible while the Host is still returning the previous value.
+    function TimingInput({ value, min, max, unit, onChange }) {
+      const [draft, setDraft] = React.useState(null)
+      return h(
+        'span',
+        { className: 'dshsl-number' },
+        h('input', {
+          className: 'dshsl-input',
+          type: 'number',
+          min, max, step: 50,
+          value: draft === null ? value : draft,
+          onChange: (event) => {
+            const next = event.target.value
+            setDraft(next)
+            if (next !== '') onChange(Number(next))
+          },
+          onBlur: () => setDraft(null),
+        }),
+        h('span', { className: 'dshsl-unit' }, unit),
       )
     }
 
@@ -351,7 +409,7 @@ body[data-ds-dark-theme] .dshsl-root{--dshsl-green:#57c37d;--dshsl-yellow:#f0b45
           }
           const hadError = error === true
           error = null
-          const key = snapshot.state + '|' + snapshot.settingsRevision + '|' + snapshot.revision
+          const key = snapshot.state + '|' + snapshot.previewState + '|' + snapshot.settingsRevision + '|' + snapshot.revision
           // Notify on a state change OR on recovery: the error banner reads the
           // same store, and a connection that heals without a state change
           // would otherwise leave the banner stuck on screen.
@@ -606,23 +664,58 @@ body[data-ds-dark-theme] .dshsl-root{--dshsl-green:#57c37d;--dshsl-yellow:#f0b45
             if (timer.current !== null) clearTimeout(timer.current)
           }, [])
 
-          const fieldNumber = (key, label, min, max) =>
+          const section = (title, content, actions) =>
+            h(
+              'section',
+              { className: 'dshsl-card' },
+              h(
+                'div',
+                { className: 'dshsl-card-head' },
+                h('h2', { className: 'dshsl-card-title' }, t(title)),
+                actions,
+              ),
+              content,
+            )
+
+          const segmented = (key, options, optionLabel, wide = false) =>
+            h(
+              'div',
+              { className: 'dshsl-field' + (wide ? ' dshsl-wide' : '') },
+              h('span', { className: 'dshsl-label' }, t('panel.' + key)),
+              h(
+                'div',
+                { className: 'dshsl-seg', role: 'group', 'aria-label': t('panel.' + key) },
+                options.map((value) =>
+                  h(
+                    'button',
+                    {
+                      key: value,
+                      type: 'button',
+                      className: 'dshsl-seg-btn',
+                      'aria-pressed': settings[key] === value,
+                      onClick: () => applySetting({ [key]: value }),
+                    },
+                    optionLabel(value),
+                  ),
+                ),
+              ),
+            )
+
+          const fieldNumber = (key, min, max, hint) =>
             h(
               'label',
-              { className: 'dshsl-field', key: 'field-' + key },
-              h('span', { className: 'dshsl-label' }, label),
-              h('input', {
-                className: 'dshsl-input',
-                type: 'number',
-                min: String(min),
-                max: String(max),
-                step: '50',
-                value: settings[key],
-                onChange: (event) => {
-                  if (event.target.value === '') return
-                  applySetting({ [key]: Number(event.target.value) })
-                },
+              { className: 'dshsl-field' + (hint ? ' dshsl-wide' : '') },
+              h(
+                'span',
+                { className: 'dshsl-label' },
+                t('panel.' + key),
+                h('span', { className: 'dshsl-range' }, min + ' – ' + max),
+              ),
+              h(TimingInput, {
+                value: settings[key], min, max, unit: t('panel.milliseconds'),
+                onChange: (value) => applySetting({ [key]: value }),
               }),
+              hint && h('span', { className: 'dshsl-hint' }, hint),
             )
 
           const banner = error === true
@@ -648,230 +741,123 @@ body[data-ds-dark-theme] .dshsl-root{--dshsl-green:#57c37d;--dshsl-yellow:#f0b45
                 )
               : null
 
-          return h(
+          const fieldSelect = (key, options, optionLabel) => {
+            const opacity = key === 'opacity'
+            const value = opacity ? Math.round(Number(settings.opacity) * 100) : settings[key]
+            return h(
+              'label',
+              { className: 'dshsl-field' + (opacity ? ' dshsl-wide' : '') },
+              h('span', { className: 'dshsl-label' }, t('panel.' + key)),
+              h(
+                'select',
+                {
+                  className: 'dshsl-select',
+                  value: nearest(value, options),
+                  onChange: (event) => {
+                    const selected = Number(event.target.value)
+                    applySetting({ [key]: opacity ? selected / 100 : selected })
+                  },
+                },
+                options.map((option) => h('option', { key: option, value: option }, optionLabel(option))),
+              ),
+            )
+          }
+
+          const display = h(
             'div',
-            { className: 'dshsl-root dshsl-page' },
-            h(
-              'div',
-              { className: 'dshsl-head' },
-              h('h1', { className: 'dshsl-title' }, t('panel.title')),
-              h('p', { className: 'dshsl-subtitle' }, t('panel.subtitle')),
-            ),
-            banner,
+            { className: 'dshsl-grid' },
+            segmented('size', SIZES, (size) => t('size.' + size)),
+            segmented('layout', LAYOUTS, (layout) => t(layout === 'vertical' ? 'panel.layoutVertical' : 'panel.layoutHorizontal')),
+            segmented('brightness', BRIGHTNESS, (level) => t('brightness.' + level), true),
+            fieldSelect('opacity', OPACITY_STEPS, (pct) => pct + '%'),
+          )
 
-            // display settings - every control applies immediately
-            h(
-              'div',
-              { className: 'dshsl-card' },
-              h('h2', { className: 'dshsl-card-title' }, t('panel.sectionDisplay')),
-              h(
-                'div',
-                { className: 'dshsl-grid' },
-                h(
-                  'div',
-                  { className: 'dshsl-field' },
-                  h(
-                    'span',
-                    { className: 'dshsl-label' },
-                    t('panel.size'),
-                  ),
-                  h(
-                    'div',
-                    { className: 'dshsl-seg' },
-                    SIZES.map((size) =>
-                      h(
-                        'button',
-                        {
-                          key: 'size-' + size,
-                          type: 'button',
-                          className: 'dshsl-seg-btn' + (settings.size === size ? ' dshsl-seg-on' : ''),
-                          'aria-pressed': settings.size === size,
-                          onClick: () => applySetting({ size }),
-                        },
-                        t('size.' + size),
-                      ),
-                    ),
-                  ),
-                ),
-                h(
-                  'div',
-                  { className: 'dshsl-field' },
-                  h('span', { className: 'dshsl-label' }, t('panel.layout')),
-                  h(
-                    'div',
-                    { className: 'dshsl-seg' },
-                    LAYOUTS.map((layout) =>
-                      h(
-                        'button',
-                        {
-                          key: 'layout-' + layout,
-                          type: 'button',
-                          className: 'dshsl-seg-btn' + (settings.layout === layout ? ' dshsl-seg-on' : ''),
-                          'aria-pressed': settings.layout === layout,
-                          onClick: () => applySetting({ layout }),
-                        },
-                        t(layout === 'vertical' ? 'panel.layoutVertical' : 'panel.layoutHorizontal'),
-                      ),
-                    ),
-                  ),
-                ),
-                h(
-                  'div',
-                  { className: 'dshsl-field' },
-                  h('span', { className: 'dshsl-label' }, t('panel.brightness')),
-                  h(
-                    'div',
-                    { className: 'dshsl-seg' },
-                    BRIGHTNESS.map((level) =>
-                      h(
-                        'button',
-                        {
-                          key: 'bright-' + level,
-                          type: 'button',
-                          className: 'dshsl-seg-btn' + (settings.brightness === level ? ' dshsl-seg-on' : ''),
-                          'aria-pressed': settings.brightness === level,
-                          onClick: () => applySetting({ brightness: level }),
-                        },
-                        t('brightness.' + level),
-                      ),
-                    ),
-                  ),
-                ),
-                h(
-                  'div',
-                  { className: 'dshsl-field' },
-                  h('span', { className: 'dshsl-label' }, t('panel.glow')),
-                  h(
-                    'div',
-                    { className: 'dshsl-seg' },
-                    GLOW_LEVELS.map((level) =>
-                      h(
-                        'button',
-                        {
-                          key: 'glow-' + level,
-                          type: 'button',
-                          className:
-                            'dshsl-seg-btn' +
-                            ((settings.glow || 'high') === level ? ' dshsl-seg-on' : ''),
-                          'aria-pressed': (settings.glow || 'high') === level,
-                          onClick: () => applySetting({ glow: level }),
-                        },
-                        t('glow.' + level),
-                      ),
-                    ),
-                  ),
-                ),
-                h(
-                  'label',
-                  { className: 'dshsl-field' },
-                  h('span', { className: 'dshsl-label' }, t('panel.opacity')),
-                  h(
-                    'select',
-                    {
-                      className: 'dshsl-select',
-                      value: String(nearest(Math.round((Number(settings.opacity) || 0) * 100), OPACITY_STEPS)),
-                      onChange: (event) => applySetting({ opacity: Number(event.target.value) / 100 }),
-                    },
-                    OPACITY_STEPS.map((pct) =>
-                      h('option', { key: 'op-' + pct, value: String(pct) }, pct + '%'),
-                    ),
-                  ),
-                ),
-              ),
-              h('h2', { className: 'dshsl-card-title' }, t('panel.sectionTiming')),
-              h(
-                'div',
-                { className: 'dshsl-grid' },
-                fieldNumber('chaseMs', t('panel.chaseMs'), 200, 2000),
-                fieldNumber('blinkMs', t('panel.blinkMs'), 200, 2000),
-                h(
-                  'label',
-                  { className: 'dshsl-field' },
-                  h('span', { className: 'dshsl-label' }, t('panel.breathMs')),
-                  h(
-                    'select',
-                    {
-                      className: 'dshsl-select',
-                      value: String(nearest(settings.breathMs, BREATH_OPTIONS)),
-                      onChange: (event) => applySetting({ breathMs: Number(event.target.value) }),
-                    },
-                    BREATH_OPTIONS.map((ms) =>
-                      h('option', { key: 'br-' + ms, value: String(ms) }, t('breath.' + ms)),
-                    ),
-                  ),
-                ),
-                h(
-                  'label',
-                  { className: 'dshsl-field' },
-                  h('span', { className: 'dshsl-label' }, t('panel.doneHoldMs')),
-                  h(
-                    'select',
-                    {
-                      className: 'dshsl-select',
-                      value: String(nearest(settings.doneHoldMs, DONE_HOLD_OPTIONS)),
-                      onChange: (event) => applySetting({ doneHoldMs: Number(event.target.value) }),
-                    },
-                    DONE_HOLD_OPTIONS.map((value) =>
-                      h(
-                        'option',
-                        { key: 'dh-' + value, value: String(value) },
-                        value < 0 ? t('panel.doneHoldFocus') : (value === 0 ? t('panel.doneHoldNever') : (value / 1000) + 's'),
-                      ),
-                    ),
-                  ),
-                ),
-                fieldNumber('errorHoldMs', t('panel.errorHoldMs'), 0, 60000),
-              ),
-            ),
+          const timing = h(
+            'div',
+            { className: 'dshsl-grid' },
+            fieldNumber('chaseMs', 200, 2000),
+            fieldNumber('blinkMs', 200, 2000),
+            fieldSelect('breathMs', BREATH_OPTIONS, (ms) => t('breath.' + ms)),
+            fieldSelect('doneHoldMs', DONE_HOLD_OPTIONS, (ms) => {
+              if (ms < 0) return t('panel.doneHoldFocus')
+              if (ms === 0) return t('panel.doneHoldNever')
+              return (ms / 1000) + 's'
+            }),
+            fieldNumber('errorHoldMs', 0, 60000, t('panel.errorHoldHint')),
+          )
 
-            // legend - each row previews its effect on the real desktop window
+          const previewing = snapshot.previewState !== null
+          const actions = h(
+            'div',
+            { className: 'dshsl-preview' },
             h(
-              'div',
-              { className: 'dshsl-card' },
-              h('h2', { className: 'dshsl-card-title' }, t('panel.sectionLegend')),
-              h('p', { className: 'dshsl-hint' }, t('panel.legendHint')),
-              h(
-                'ul',
-                { className: 'dshsl-legend' },
-                STATES.map((state) =>
-                  h(
-                    'li',
-                    { key: 'legend-' + state },
-                    h(
-                      'button',
-                      {
-                        type: 'button',
-                        className: 'dshsl-legend-item' + (snapshot.previewState === state ? ' dshsl-legend-on' : ''),
-                        title: t('panel.legendSimulate'),
-                        'aria-pressed': snapshot.previewState === state,
-                        onClick: () => preview(state),
-                      },
-                      h(TrafficLight, { state, settings: { ...settings, size: 'small' }, label: t('state.' + state) }),
-                      h(
-                        'span',
-                        null,
-                        h('strong', null, t('state.' + state)),
-                        h('span', { className: 'dshsl-legend-text' }, ' · ' + t('legend.' + state)),
-                      ),
-                    ),
-                  ),
-                ),
+              'span',
+              { className: 'dshsl-status', role: 'status', 'aria-atomic': true },
+              t(previewing ? 'panel.previewing' : 'panel.automatic'),
+              h('strong', null, t('state.' + (snapshot.previewState || snapshot.state))),
+            ),
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'dshsl-legend-reset',
+                title: t('panel.legendRestoreHint'),
+                'aria-pressed': !previewing,
+                onClick: () => preview(null),
+              },
+              t('panel.legendRestore'),
+            ),
+          )
+
+          const legend = h(
+            'div',
+            { className: 'dshsl-effects' },
+            h('p', { className: 'dshsl-hint' }, t('panel.legendHint')),
+            h(
+              'ul',
+              { className: 'dshsl-legend' },
+              STATES.map((state) =>
                 h(
                   'li',
-                  { key: 'legend-reset' },
+                  { key: state },
                   h(
                     'button',
                     {
                       type: 'button',
-                      className: 'dshsl-legend-item dshsl-legend-reset' + (snapshot.previewState === null ? ' dshsl-legend-on' : ''),
-                      title: t('panel.legendRestoreHint'),
-                      'aria-pressed': snapshot.previewState === null,
-                      onClick: () => preview(null),
+                      className: 'dshsl-legend-item',
+                      title: t('panel.legendSimulate'),
+                      'aria-pressed': snapshot.previewState === state,
+                      onClick: () => preview(state),
                     },
-                    h('span', null, t('panel.legendRestore')),
+                    h(TrafficLight, { state, settings }),
+                    h(
+                      'span',
+                      { className: 'dshsl-legend-copy' },
+                      h('strong', { className: 'dshsl-state-name' }, t('state.' + state)),
+                      h('span', { className: 'dshsl-legend-text' }, t('legend.' + state)),
+                    ),
                   ),
                 ),
               ),
+            ),
+          )
+
+          return h(
+            'div',
+            { className: 'dshsl-page' },
+            h(
+              'div',
+              { className: 'dshsl-content' },
+              h(
+                'header',
+                null,
+                h('h1', { className: 'dshsl-title' }, t('panel.title')),
+                h('p', { className: 'dshsl-subtitle' }, t('panel.subtitle')),
+              ),
+              banner,
+              section('panel.sectionDisplay', display),
+              section('panel.sectionTiming', timing),
+              section('panel.sectionLegend', legend, actions),
             ),
           )
         }
